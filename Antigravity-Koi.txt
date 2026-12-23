@@ -1,0 +1,24 @@
+Act as my product designer and frontend engineer. Open this existing Daybloom project and work directly in its source. My reference is the 19-second planner video if attached. Its important details are the narrow glass sidebar, luminous reactive habit cards, hover feedback around 8–10 seconds, opening book around 11–12 seconds, moon sleep control around 13 seconds and the ice-filled glass around 15 seconds. The artwork I chose afterward takes priority. Keep the supplied koi pond in both day and night modes. No Christmas village, snow, tree or hanging Christmas lights.
+
+Read README.md, DESIGN.md, dist/app.js, dist/scene.js, dist/glass.css, dist/style.css, dist/model.js, dist/sw.js and test.mjs before editing. Run npm test and npm start. Check the actual rendered interface at http://127.0.0.1:4917/ in a clean browser profile. Keep the original localhost port and IndexedDB database daybloom-v1. Protect my data and preserve old JSON backups. The dist folder contains editable source. Never clear it or scaffold another app over it.
+
+Design target
+
+Keep the dramatic panoramic pond and the tall Instrument Serif heading. Midnight uses dist/assets/pond.webp with navy water, golden reflections, pink lotuses and white-orange koi. The morning image is dist/assets/pond-day.webp with sunlit jade water. Preserve the exact composition, switch with a smooth crossfade, and persist the setting. Keep both large fish unobstructed. Keep the reactive floating lights to the left on desktop and in their own band above the koi on mobile. Maintain subtle ripples, glass refraction, cursor-local highlights, firefly glints, frosted translucent panels, thin specular edges and restrained, colorful glow. Keep all text legible. Avoid opaque white dashboards, static wallpaper-only treatments, excessive bloom, extra headings, marketing copy or animated noise.
+
+Use the right repositories for each job
+
+1. https://github.com/nextlevelbuilder/ui-ux-pro-max-skill for responsive layout, visual hierarchy and contrast. Check the existing installation first. If missing, verify the README and run npx --yes --package=ui-ux-pro-max-cli uipro init --ai antigravity --dry-run before installing into this project with the same command minus --dry-run. Use the installed SKILL.md instructions for design review. Keep the project's approved visual identity.
+2. https://github.com/pbakaus/impeccable for critique, polish, delight and accessibility. If absent, inspect npx impeccable install and select Antigravity and project scope only. Skip unrelated global modifications and hooks. If a tool is unavailable use its public design guidance, and state what actually ran.
+3. https://github.com/motiondivision/motion for animation reference and the vanilla API only if necessary. Keep the existing Web Animations and Canvas implementation when it works. https://github.com/ibelick/motion-primitives can inform timing. Avoid bringing in React to animate a native button.
+4. Keep Lucide, Dexie and chrono-node/en bundled locally. Use https://github.com/clauderic/dnd-kit as a reference for keyboard and touch scheduling. Verify package interfaces and licenses before adding dependencies. Keep npm start usable without installing packages after a release.
+
+Next build pass
+
+First inspect the current screens. Identify the highest-impact visual or interaction defects against the reference. Implement and verify fixes without waiting for me at each step. Improve the glow and light reflections, maintain smooth movement with a mouse and touch, and animate only what changed. Preserve the one-minute breath timer, the sleep arc with keyboard support, the animated glass and its eight-glass lemon, and the clickable lights. Keep the local day and undo logic consistent. Retain all other features including the task bucket, weekly planner, habits, reading shelf and book cover, journal, INR budget, vision board and weekly reflection.
+
+Next improve the weekly time grid with optional 15-minute snapping and a touch-friendly single-day agenda. Preserve the compact view. Add a preview for ambiguous capture text and undo for quick actions. Keep accounts, remote AI and paid APIs out of this local build. Do not publish or upload it.
+
+Verify before finishing
+
+Run model tests and browser flows on 360, 390, 768, 1366 and 1920px widths. Inspect both pond images, never hiding the koi behind controls. Check every navigation item, tap and hover a light, switch day and night, reload, use keyboard controls, log sleep, reach eight glasses, open a book and restore a synthetic backup. Test reduced motion, long names, offline reload and 200% zoom. Confirm no horizontal overflow. Inspect screenshots and repair defects. Return a short report of actual changes, any unverified steps and the exact launch command.

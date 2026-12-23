@@ -1,0 +1,4002 @@
+import {
+  colors,
+  jewel,
+  floatingLights,
+  meadowPlants,
+  meadowCat,
+  miniBloom,
+  positionLights,
+  startScene,
+  syncCursorHost,
+} from "./scene.js";
+import { draw, Dexie } from "./assets/vendor.js";
+import {
+  key,
+  date,
+  add,
+  monday,
+  uid,
+  interpret,
+  analyzeCapture,
+  snapMinutes,
+  parseTimeMinutes,
+  formatMinutesTime,
+  streak,
+  seed,
+} from "./model.js";
+
+const $ = (s, root = document) => root.querySelector(s),
+  main = $("main"),
+  modal = $("dialog"),
+  today = () => key(new Date()),
+  reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+let day = today(),
+  view = "today",
+  breatheTimer,
+  toastTimer,
+  storage = true,
+  draft = "",
+  captureChoice = 0,
+  bookIncrement = 0,
+  expanded = false,
+  taskFilter = "all", // "all" | "priority"
+  journalMoodFilter = "all", // "all" | "0".."4"
+  shelfFilter = "all", // "all" | "reading" | "finished" | "queued"
+  catReactionIdx = 0,
+  kbGrab = null; // { id, origDay, origTime, curDay, curTime }
+
+const PRIORITY_ORDER = { high: 0, medium: 1, low: 2, "": 3 };
+const PRIORITY_META = {
+  high: ["P1", "High priority"],
+  medium: ["P2", "Medium priority"],
+  low: ["P3", "Low priority"],
+  "": ["", "Set priority"],
+};
+const MOOD_TAGS = [
+  "Calm",
+  "Focused",
+  "Grateful",
+  "Energized",
+  "Tired",
+  "Stressed",
+];
+const CAT_REACTIONS = [
+  "Purrr~ ♡",
+  "Mrrp! ✦",
+  "*happy stretch*",
+  "*slow blink* ♡",
+  "*kneads grass*",
+  "Meow~ ✿",
+];
+const POMO_MODES = {
+  focus: ["Focus", 25],
+  short: ["Short break", 5],
+  long: ["Long break", 15],
+};
+const pomo = {
+  mode: "focus",
+  seconds: 25 * 60,
+  total: 25 * 60,
+  running: false,
+  sound: true,
+  taskId: "",
+  timer: 0,
+};
+
+function playSoftSound(kind = "bell") {
+  if (!pomo.sound && kind === "bell") return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    if (kind === "cat") {
+      // Gentle playful purr-chirp harmonic
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(420, now);
+      osc.frequency.exponentialRampToValueAtTime(660, now + 0.11);
+      osc.frequency.exponentialRampToValueAtTime(520, now + 0.2);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.045, now + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    } else {
+      // Serene singing-bowl bell chime for Pomodoro completion
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(528, now);
+      osc.frequency.exponentialRampToValueAtTime(524, now + 1.3);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.09, now + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 1.45);
+      osc.start(now);
+      osc.stop(now + 1.5);
+    }
+    setTimeout(() => ctx.close().catch(() => {}), 1800);
+  } catch {}
+}
+
+function formatClock(sec) {
+  const s = Math.max(0, Math.round(sec));
+  return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+}
+
+function syncPomoUI() {
+  const clock = formatClock(pomo.seconds);
+  const pct = pomo.total > 0 ? ((pomo.total - pomo.seconds) / pomo.total) * 100 : 0;
+  document.querySelectorAll(".pomoClock").forEach((el) => (el.textContent = clock));
+  document.querySelectorAll(".pomoArc").forEach((el) => {
+    el.setAttribute("stroke-dashoffset", String((100 - pct).toFixed(2)));
+  });
+  document.querySelectorAll(".pomoToggleBtn").forEach((el) => {
+    el.innerHTML = icon(pomo.running ? "pause" : "play") + (pomo.running ? "Pause" : "Start");
+  });
+  document.querySelectorAll(".pomoMiniTime").forEach((el) => {
+    el.textContent = pomo.running ? `${POMO_MODES[pomo.mode][0]} · ${clock}` : `${clock} focus`;
+  });
+  document.querySelectorAll(".pomoCard").forEach((el) => el.classList.toggle("isRunning", pomo.running));
+  draw();
+}
+
+function completePomoSession(manual = false) {
+  clearInterval(pomo.timer);
+  pomo.timer = 0;
+  pomo.running = false;
+  if (pomo.mode === "focus") {
+    const d = getDay();
+    d.pomodoros = (d.pomodoros || 0) + 1;
+    save();
+    playSoftSound("bell");
+    notify(manual ? "Focus session logged (+15 XP)" : "Focus session complete! Take a short break.");
+    pomo.mode = d.pomodoros % 4 === 0 ? "long" : "short";
+  } else {
+    playSoftSound("bell");
+    notify("Break finished · Ready to focus");
+    pomo.mode = "focus";
+  }
+  pomo.total = POMO_MODES[pomo.mode][1] * 60;
+  pomo.seconds = pomo.total;
+  if (view === "today") render();
+  else syncPomoUI();
+}
+
+function togglePomo() {
+  if (pomo.running) {
+    clearInterval(pomo.timer);
+    pomo.timer = 0;
+    pomo.running = false;
+    syncPomoUI();
+    return;
+  }
+  pomo.running = true;
+  syncPomoUI();
+  clearInterval(pomo.timer);
+  pomo.timer = setInterval(() => {
+    if (!pomo.running) return;
+    pomo.seconds = Math.max(0, pomo.seconds - 1);
+    if (pomo.seconds <= 0) {
+      completePomoSession(false);
+    } else {
+      syncPomoUI();
+    }
+  }, 1000);
+}
+
+function setPomoMode(mode) {
+  if (!POMO_MODES[mode]) return;
+  clearInterval(pomo.timer);
+  pomo.timer = 0;
+  pomo.running = false;
+  pomo.mode = mode;
+  pomo.total = POMO_MODES[mode][1] * 60;
+  pomo.seconds = pomo.total;
+  render();
+}
+
+const undoStack = [];
+const MAX_UNDO = 25;
+
+const db = new Dexie("daybloom-v1");
+db.version(1).stores({ data: "id" });
+let state;
+try {
+  state = (await db.data.get("personal"))?.data;
+} catch {
+  storage = false;
+}
+state ??= seed(day);
+
+const save = () =>
+  storage &&
+  db.data.put({ id: "personal", data: state }).catch(() => {
+    storage = false;
+    notify("Storage unavailable. Export a backup in Settings.");
+  });
+save();
+
+const esc = (s) =>
+  String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+
+const icon = (name) => '<i data-lucide="' + name + '"></i>';
+const btn = (action, label, content, cls = "circle", id = "", extra = "") =>
+  `<button type="button" data-do="${action}" data-id="${esc(id)}" title="${esc(label)}" aria-label="${esc(label)}" class="${cls}" ${extra}>${content}</button>`;
+const ic = (a, l, i, c, id, extra = "") => btn(a, l, icon(i), c, id, extra);
+
+const fmt = (d, o = { day: "numeric", month: "short" }) =>
+    date(d).toLocaleDateString("en-GB", o),
+  money = (amount, currency = "INR") =>
+    amount.toLocaleString("en-IN", {
+      style: "currency",
+      currency,
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }),
+  timeLabel = (t) =>
+    t
+      ? (+t.slice(0, 2) % 12 || 12) +
+        t.slice(2) +
+        " " +
+        (+t.slice(0, 2) < 12 ? "AM" : "PM")
+      : "";
+
+const getDay = () => (state.days[day] ??= {}),
+  tasks = (d) =>
+    state.tasks
+      .filter((t) => t.day === d)
+      .sort(
+        (a, b) =>
+          (PRIORITY_ORDER[a.priority || ""] ?? 3) -
+            (PRIORITY_ORDER[b.priority || ""] ?? 3) ||
+          (a.time || "z").localeCompare(b.time || "z"),
+      );
+
+const navs = {
+  today: ["sun", "Today"],
+  week: ["calendar-days", "Week"],
+  garden: ["sprout", "Garden"],
+  journal: ["notebook-pen", "Journal"],
+  more: ["layout-grid", "More"],
+};
+const extras = {
+  shelf: ["book-open", "Bookshelf"],
+  money: ["wallet", "Money"],
+  vision: ["image-plus", "Vision board"],
+  project: ["sunrise", "Give it a year"],
+  reset: ["rotate-ccw", "Sunday reset"],
+  breathe: ["wind", "Breathe"],
+};
+
+function announce(msg) {
+  const el = $("#srAnnounce");
+  if (!el) return;
+  el.textContent = "";
+  requestAnimationFrame(() => {
+    el.textContent = msg;
+  });
+}
+
+function pushUndo(label) {
+  try {
+    undoStack.push({
+      snapshot: structuredClone(state),
+      day,
+      label,
+    });
+    if (undoStack.length > MAX_UNDO) undoStack.shift();
+  } catch {
+    // Fallback clone for environments without structuredClone
+    undoStack.push({
+      snapshot: JSON.parse(JSON.stringify(state)),
+      day,
+      label,
+    });
+    if (undoStack.length > MAX_UNDO) undoStack.shift();
+  }
+}
+
+function performUndo() {
+  const entry = undoStack.pop();
+  if (!entry) return notify("Nothing to undo");
+  state = entry.snapshot;
+  day = entry.day;
+  kbGrab = null;
+  render();
+  save();
+  notify("Undone · " + entry.label);
+  announce("Undone " + entry.label);
+}
+
+let toastPinned = false;
+function scheduleToastHide(ms) {
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    if (!toastPinned) $("#toast").classList.remove("visible");
+  }, ms);
+}
+
+function notify(s, { undo = false } = {}) {
+  const toast = $("#toast");
+  (modal.open ? modal : document.body).append(toast);
+  clearTimeout(toastTimer);
+  toast.innerHTML =
+    `<span class="toastMsg">${esc(s)}</span>` +
+    (undo && undoStack.length
+      ? `<button type="button" data-do="undo" class="toastUndo" aria-label="Undo last action">Undo</button>`
+      : "");
+  toast.classList.toggle("hasUndo", Boolean(undo && undoStack.length));
+  toast.classList.add("visible");
+  scheduleToastHide(undo ? 5200 : 3200);
+}
+
+const toastEl = $("#toast");
+toastEl.addEventListener("pointerenter", () => {
+  toastPinned = true;
+  clearTimeout(toastTimer);
+});
+toastEl.addEventListener("pointerleave", () => {
+  toastPinned = false;
+  if (toastEl.classList.contains("visible")) scheduleToastHide(1800);
+});
+toastEl.addEventListener("focusin", () => {
+  toastPinned = true;
+  clearTimeout(toastTimer);
+});
+toastEl.addEventListener("focusout", () => {
+  toastPinned = false;
+  if (toastEl.classList.contains("visible")) scheduleToastHide(1800);
+});
+
+function open(title, html, submitFn) {
+  document.body.append($("#toast"));
+  modal.innerHTML = `<form><div class="row"><h2 id="modalTitle">${title}</h2>${ic("close", "Close", "x")}</div>${html}</form>`;
+  if (!modal.open) modal.showModal();
+  syncCursorHost();
+  $("dialog form").onsubmit = (e) => {
+    e.preventDefault();
+    if (submitFn) submitFn(Object.fromEntries(new FormData(e.target)));
+  };
+  draw();
+}
+
+modal.onclose = () => {
+  clearInterval(breatheTimer);
+  document.body.append($("#toast"));
+  syncCursorHost();
+  if (!modal.open) bookIncrement = 0;
+};
+modal.onclick = (e) => {
+  if (e.target === modal) modal.close();
+};
+
+const finish = (msg, opts) => {
+  modal.close();
+  render();
+  save();
+  if (msg) notify(msg, opts);
+};
+
+const field = (
+  label,
+  name,
+  value = "",
+  type = "text",
+  opts = 'required maxlength="120"',
+) =>
+  `<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" ${opts}></label>`;
+const submit = (label = "Save", remove = "", id = "") =>
+  `<div class="actions">${remove ? ic(remove, "Delete", "trash-2", "circle danger", id) : ""}<button class="primary">${label}</button></div>`;
+const heading = (i, title, side = "", a = "") =>
+  `<div class="row"><h2>${icon(i)}${a ? btn(a, title, title, "link") : title}</h2>${side}</div>`;
+
+// Smart Habit Emblem / Logo Generator (replaces raster flower pots)
+const HABIT_PRESETS = [
+  {
+    match: /move|walk|run|jog|gym|workout|lift|yoga|stretch|pilates|swim|cycle|sport|dance|cardio|step|fit|exercise/i,
+    icon: "dumbbell",
+    motif: "kinetic",
+    hue: "#ff927a",
+    tag: "Movement",
+  },
+  {
+    match: /music|piano|guitar|sing|vocal|flute|tabla|violin|drum|beat|track|song|compose|audio|sitar|harmonium/i,
+    icon: "music-2",
+    motif: "harmonic",
+    hue: "#c39bff",
+    tag: "Music",
+  },
+  {
+    match: /read|book|novel|ramayan|gita|story|library|chapter|page/i,
+    icon: "book-open",
+    motif: "folio",
+    hue: "#7bdab5",
+    tag: "Reading",
+  },
+  {
+    match: /study|learn|code|data|math|science|course|exam|class|revise|research/i,
+    icon: "graduation-cap",
+    motif: "prism",
+    hue: "#82caff",
+    tag: "Study",
+  },
+  {
+    match: /write|journal|essay|poem|diary|blog|note|letter/i,
+    icon: "feather",
+    motif: "folio",
+    hue: "#f5be84",
+    tag: "Writing",
+  },
+  {
+    match: /happy|happi|joy|smile|gratitude|kind|laugh|love|cheer|mood|positive/i,
+    icon: "smile",
+    motif: "lotus",
+    hue: "#ffd27a",
+    tag: "Joy",
+  },
+  {
+    match: /meditat|breath|calm|still|mindful|zen|pray|mantra|sleep|rest|nap|peace/i,
+    icon: "wind",
+    motif: "mandala",
+    hue: "#9dbdff",
+    tag: "Stillness",
+  },
+  {
+    match: /water|hydrat|drink|tea|coffee|cook|eat|fruit|meal|nutrition/i,
+    icon: "droplets",
+    motif: "ripple",
+    hue: "#72d0ff",
+    tag: "Nourish",
+  },
+  {
+    match: /nature|garden|plant|tree|outdoor|hike|sun/i,
+    icon: "leaf",
+    motif: "lotus",
+    hue: "#95dfa4",
+    tag: "Nature",
+  },
+  {
+    match: /money|save|budget|invest|spend|finance/i,
+    icon: "hand-coins",
+    motif: "prism",
+    hue: "#f8c06e",
+    tag: "Finance",
+  },
+  {
+    match: /art|draw|sketch|paint|photo|design|craft|create/i,
+    icon: "palette",
+    motif: "harmonic",
+    hue: "#ff9ac8",
+    tag: "Creative",
+  },
+];
+const FALLBACK_EMBLEMS = [
+  { icon: "sparkles", motif: "lotus", hue: "#e6b8ff", tag: "Ritual" },
+  { icon: "sun", motif: "mandala", hue: "#ffd27d", tag: "Daily" },
+  { icon: "heart", motif: "ripple", hue: "#ff9bb8", tag: "Care" },
+  { icon: "flame", motif: "kinetic", hue: "#ff9f7c", tag: "Spark" },
+  { icon: "star", motif: "prism", hue: "#89d2ff", tag: "Focus" },
+  { icon: "sunrise", motif: "harmonic", hue: "#9ce0bc", tag: "Growth" },
+];
+const PICKABLE_ICONS = [
+  ["auto", "Auto", "sparkles"],
+  ["dumbbell", "Move", "dumbbell"],
+  ["music-2", "Music", "music-2"],
+  ["book-open", "Read", "book-open"],
+  ["smile", "Joy", "smile"],
+  ["wind", "Calm", "wind"],
+  ["graduation-cap", "Study", "graduation-cap"],
+  ["feather", "Write", "feather"],
+  ["heart", "Care", "heart"],
+  ["leaf", "Nature", "leaf"],
+  ["flame", "Energy", "flame"],
+  ["palette", "Art", "palette"],
+];
+function strHash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+function habitMeta(title, customIcon = "") {
+  const clean = String(title ?? "").trim();
+  const matched = HABIT_PRESETS.find((p) => p.match.test(clean));
+  const base =
+    matched || FALLBACK_EMBLEMS[strHash(clean || "habit") % FALLBACK_EMBLEMS.length];
+  return {
+    icon: customIcon && customIcon !== "auto" ? customIcon : base.icon,
+    motif: base.motif,
+    hue: base.hue,
+    tag: base.tag,
+  };
+}
+function habitEmblem(title, customIcon = "", tended = false) {
+  const m = habitMeta(title, customIcon);
+  const bgSvg =
+    m.motif === "kinetic"
+      ? `<circle cx="48" cy="48" r="39" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="14 7" opacity="0.45"/><path d="M18 32 A34 34 0 0 1 64 17 M78 64 A34 34 0 0 1 32 79" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity="0.72"/>`
+      : m.motif === "harmonic"
+        ? `<circle cx="48" cy="48" r="38" fill="none" stroke="currentColor" stroke-width="0.9" opacity="0.34"/><circle cx="48" cy="48" r="30" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="6 5" opacity="0.58"/><path d="M14 48 Q22 36 28 48 T42 48 M54 48 Q62 36 68 48 T82 48" fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.42"/>`
+        : m.motif === "folio"
+          ? `<circle cx="48" cy="48" r="38" fill="none" stroke="currentColor" stroke-width="0.9" opacity="0.35"/><path d="M48 10 L52 20 L48 17 L44 20 Z M48 86 L52 76 L48 79 L44 76 Z M10 48 L20 44 L17 48 L20 52 Z M86 48 L76 44 L79 48 L76 52 Z" fill="currentColor" opacity="0.58"/>`
+          : m.motif === "lotus"
+            ? Array.from(
+                { length: 8 },
+                (_, i) =>
+                  `<path d="M48 10 C53 20 53 29 48 34 C43 29 43 20 48 10 Z" fill="currentColor" opacity="0.22" transform="rotate(${i * 45} 48 48)"/>`,
+              ).join("") +
+              `<circle cx="48" cy="48" r="39" fill="none" stroke="currentColor" stroke-width="0.8" stroke-dasharray="2 5" opacity="0.55"/>`
+            : m.motif === "mandala"
+              ? `<circle cx="48" cy="48" r="40" fill="none" stroke="currentColor" stroke-width="0.9" stroke-dasharray="2.2 4.5" opacity="0.62"/><circle cx="48" cy="48" r="31" fill="none" stroke="currentColor" stroke-width="1" opacity="0.45"/>` +
+                Array.from(
+                  { length: 12 },
+                  (_, i) =>
+                    `<circle cx="48" cy="12" r="1.7" fill="currentColor" opacity="0.68" transform="rotate(${i * 30} 48 48)"/>`,
+                ).join("")
+              : m.motif === "ripple"
+                ? `<circle cx="48" cy="48" r="40" fill="none" stroke="currentColor" stroke-width="0.9" opacity="0.28"/><circle cx="48" cy="48" r="32" fill="none" stroke="currentColor" stroke-width="1.15" opacity="0.48"/><circle cx="48" cy="48" r="24" fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.65"/>`
+                : `<polygon points="48,10 81,29 81,67 48,86 15,67 15,29" fill="none" stroke="currentColor" stroke-width="1.1" opacity="0.48"/><polygon points="48,17 75,33 75,63 48,79 21,63 21,33" fill="none" stroke="currentColor" stroke-width="0.8" opacity="0.32"/>`;
+  return `<div class="habitEmblem ${tended ? "tended" : ""}" style="--ehue:${m.hue}" aria-hidden="true">
+    <svg class="emblemRing" viewBox="0 0 96 96">${bgSvg}</svg>
+    <span class="emblemCore">${icon(m.icon)}</span>
+  </div>`;
+}
+
+// Rich 3D Bookbinding Palettes (randomized per book)
+const BOOK_PALETTES = [
+  { bg1: "#33508a", bg2: "#17254a", sp1: "#263d6e", sp2: "#131e3d", foil: "#ebd08d" },
+  { bg1: "#8f3040", bg2: "#4b141f", sp1: "#742433", sp2: "#3b0f18", foil: "#f6d899" },
+  { bg1: "#256654", bg2: "#10332a", sp1: "#1c5042", sp2: "#0b261f", foil: "#ebd292" },
+  { bg1: "#a96226", bg2: "#5a300e", sp1: "#8c4e1b", sp2: "#472509", foil: "#fce2a8" },
+  { bg1: "#643875", bg2: "#30173d", sp1: "#4f2a5e", sp2: "#24102f", foil: "#f0d4a0" },
+  { bg1: "#1f6576", bg2: "#0d3440", sp1: "#174f5e", sp2: "#092630", foil: "#ebd69c" },
+  { bg1: "#9d4d37", bg2: "#522114", sp1: "#803b28", sp2: "#3f180e", foil: "#f7dcb0" },
+  { bg1: "#853c5d", bg2: "#43182d", sp1: "#6c2d4a", sp2: "#331122", foil: "#f5d7b5" },
+  { bg1: "#3c536b", bg2: "#1d2b3b", sp1: "#2e4155", sp2: "#15202c", foil: "#ead5a1" },
+  { bg1: "#4e6338", bg2: "#263319", sp1: "#3d4f2b", sp2: "#1c2612", foil: "#eee0a4" },
+];
+function bookPalette(b) {
+  const idx =
+    Number.isInteger(b?.color) && b.color >= 0
+      ? b.color % BOOK_PALETTES.length
+      : strHash(String(b?.id || b?.title || "book")) % BOOK_PALETTES.length;
+  return BOOK_PALETTES[idx];
+}
+function bookStyleVars(b) {
+  const p = bookPalette(b);
+  return `--b1:${p.bg1};--b2:${p.bg2};--bs1:${p.sp1};--bs2:${p.sp2};--bfoil:${p.foil}`;
+}
+
+const dateNav = () =>
+  `<div class="datebar">${ic("prev", "Previous " + (view === "week" ? "week" : "day"), "chevron-left")}${btn("date", "Choose date", view === "week" ? fmt(monday(day)) + " – " + fmt(add(monday(day), 6), { day: "numeric", month: "long", year: "numeric" }) : fmt(day, { weekday: "long", day: "numeric", month: "long", year: "numeric" }), "date")}${ic("next", "Next " + (view === "week" ? "week" : "day"), "chevron-right")}${day !== today() ? btn("now", "Go to today", "Today", "soft") : ""}</div>`;
+
+const light = () => state.daylight === true;
+const sceneKind = () => (state.scene === "meadow" ? "meadow" : "pond");
+const weekMode = () =>
+  ["compact", "grid", "agenda"].includes(state.weekMode)
+    ? state.weekMode
+    : "compact";
+const snap15 = () => state.snap15 !== false;
+const DEFAULT_BREATH_QUOTE = "Be still like the pond; let the ripples settle.";
+
+function applyMode() {
+  const isDay = light();
+  const sc = sceneKind();
+  document.documentElement.dataset.theme = "plum";
+  document.documentElement.dataset.mode = isDay ? "day" : "night";
+  document.documentElement.dataset.scene = sc;
+  const meta = $('meta[name="theme-color"]');
+  if (meta)
+    meta.setAttribute(
+      "content",
+      sc === "meadow"
+        ? isDay
+          ? "#e8ddf4"
+          : "#18102e"
+        : isDay
+          ? "#82b88c"
+          : "#161122",
+    );
+}
+
+const builtins = {
+  water: ["Drink water", "droplets"],
+  sleep: ["Sleep", "moon"],
+  breathe: ["Breathe", "wind"],
+  mood: ["Mood", "smile"],
+  note: ["Journal", "notebook-pen"],
+};
+const moods = ["Rough", "Low", "Okay", "Good", "Great"];
+
+function displayTime(n) {
+  return Math.floor(n) + "h " + Math.round((n % 1) * 60) + "m";
+}
+
+function sleepValueText(v) {
+  if (v == null) return "No sleep logged";
+  const hrs = Math.floor(v);
+  const mins = Math.round((v % 1) * 60);
+  return `${hrs} ${hrs === 1 ? "hour" : "hours"}${mins ? ` ${mins} minutes` : ""}`;
+}
+
+function goals() {
+  const d = getDay(),
+    w = d.water || 0;
+  const entries = [
+    {
+      type: "water",
+      on: w >= 8,
+      progress: Math.min(1, w / 8),
+      action: "pour",
+      info: w + " / 8 glasses",
+      label: "Pour a glass",
+    },
+    {
+      type: "sleep",
+      on: d.sleep != null,
+      progress: d.sleep != null ? 1 : 0,
+      action: "rest",
+      info: d.sleep == null ? "Log hours" : displayTime(d.sleep),
+      label: "Log sleep",
+    },
+    {
+      type: "breathe",
+      on: !!d.breath,
+      progress: d.breath ? 1 : 0,
+      action: "breathe",
+      info: d.breath ? d.breath + " min" : "1 min",
+      label: "Start breathing",
+    },
+    {
+      type: "mood",
+      on: d.mood != null,
+      progress: d.mood != null ? 1 : 0,
+      action: "feel",
+      info: moods[d.mood] || "Check in",
+      label: "Log mood",
+    },
+    {
+      type: "note",
+      on: !!d.note?.trim(),
+      progress: d.note?.trim() ? 1 : 0,
+      action: "note",
+      info: d.note?.trim() ? "Written" : "One line",
+      label: "Write a note",
+    },
+  ].map((b) => ({
+    ...b,
+    title: builtins[b.type][0],
+    icon: builtins[b.type][1],
+  }));
+  const habits = state.habits.map((h) => {
+    const on = h.days.includes(day),
+      n = streak(h.days, day).count;
+    return {
+      type: "habit",
+      title: h.title,
+      icon: habitMeta(h.title, h.icon).icon,
+      id: h.id,
+      action: "log",
+      label: (on ? "Undo " : "Log ") + h.title,
+      info: on ? "Done" : n ? n + " day streak" : "Daily",
+      streakCount: n,
+      progress: on ? 1 : 0,
+      on,
+    };
+  });
+  return [
+    entries[0],
+    habits[0],
+    entries[1],
+    habits[1],
+    habits[2],
+    ...entries.slice(2),
+    ...habits.slice(3),
+  ].filter(Boolean);
+}
+
+function greetingText() {
+  const h = new Date().getHours();
+  return day === today()
+    ? "Good " +
+        (light() ? (h >= 12 && h < 17 ? "afternoon" : "morning") : "evening") +
+        ", " +
+        state.profile
+    : "Your day, " + state.profile;
+}
+
+function computeStats(items) {
+  const lights = items.slice(0, 8);
+  const total = lights.length;
+  const n = lights.filter((i) => i.on).length;
+  const all = n === total && total > 0;
+  const xp =
+    items.filter((i) => i.on).length * 20 +
+    tasks(day).filter((t) => t.done && !t.sample).length * 5 +
+    (getDay().pomodoros || 0) * 15;
+  const active = Object.keys(state.days).filter((k) => {
+    const d = state.days[k];
+    return d.water || d.breath || d.note || d.mood != null || d.sleep != null;
+  });
+  const days = streak(
+    [...active, ...state.habits.flatMap((h) => h.days)],
+    day,
+  ).count;
+  return { lights, total, n, all, xp, days };
+}
+
+function rail() {
+  const links = {
+    today: ["house", "Today"],
+    week: navs.week,
+    garden: ["circle-check", "Habits"],
+    journal: navs.journal,
+    shelf: extras.shelf,
+    money: extras.money,
+    vision: extras.vision,
+    reset: extras.reset,
+    project: extras.project,
+    more: navs.more,
+  };
+  const item = (a, l, i, cl = "", extra = "") =>
+    btn(
+      a,
+      l,
+      icon(i) + "<span>" + l + "</span>",
+      "railbtn " + cl + (view === a ? " active" : ""),
+      "",
+      (view === a ? 'aria-current="page" ' : "") + extra,
+    );
+  return `<div class="rail ${expanded ? "expanded" : ""}">${btn("expand", expanded ? "Collapse sidebar" : "Expand sidebar", icon(expanded ? "chevrons-left" : "chevrons-right") + `<span>${expanded ? "Collapse" : "Expand"}</span>`, "railbtn expand", "", `aria-expanded="${expanded}"`)}${item("quick", "Quick capture", "plus", "quick")}<nav aria-label="Primary">${Object.entries(
+    links,
+  )
+    .map(([a, [i, l]]) => item(a, l, i, a === "more" ? "mobileMore" : ""))
+    .join(
+      "",
+    )}</nav><div class="railend">${item("settings", "Settings", "settings")}${btn("settings", "Profile", esc((state.profile || "S")[0].toUpperCase()), "avatar")}</div></div>`;
+}
+
+function meadowArt() {
+  return `<div class="art art-night" aria-hidden="true"></div>
+  <div class="art art-day" aria-hidden="true"></div>
+  <div class="celestialSky" aria-hidden="true">
+    <div class="celestialWheel">
+      <div class="celestialBody celestialSun"><i></i></div>
+      <div class="celestialBody celestialMoon"><i></i></div>
+    </div>
+  </div>`;
+}
+
+function hero(greet, items) {
+  const { lights, total, n, all, xp, days } = computeStats(items);
+  const sc = sceneKind();
+  const isMeadow = sc === "meadow";
+  const toggle = (on, i, label, a) =>
+    ic(
+      a,
+      label,
+      i,
+      "toggle " + (on ? "pressed" : ""),
+      "",
+      `aria-pressed="${on ? "true" : "false"}"`,
+    );
+  const statusText = isMeadow
+    ? all
+      ? "All flowers in bloom!"
+      : n + " of " + total + " in bloom"
+    : all
+      ? "All lights glowing!"
+      : n + " of " + total + " lights glowing";
+  return `<section class="hero ${sc} ${light() ? "daylight" : ""} ${view === "today" ? "" : "minihero"}">
+  ${
+    isMeadow
+      ? meadowArt()
+      : '<div class="art art-night" aria-hidden="true"></div><div class="art art-day" aria-hidden="true"></div>'
+  }
+  <canvas class="weather" aria-hidden="true"></canvas>
+  <div class="greeting">
+    <h1>${view === "today" ? esc(greet) : esc((navs[view] || extras[view])[1])}</h1>
+    <div class="dateline">${
+      view === "today"
+        ? btn(
+            "date",
+            "Choose date",
+            fmt(day, { weekday: "long", day: "numeric", month: "long" }),
+            "date",
+          ) +
+          '<span class="dotsep" aria-hidden="true">·</span><span class="lightsLabel">' +
+          statusText +
+          "</span>"
+        : dateNav()
+    }${view === "today" && day !== today() ? btn("now", "Go to today", "Today", "backtoday") : ""}</div>
+  </div>
+  <div class="sceneTools">
+    <div class="stats">${btn("stats", "Daily streak", icon("flame") + `<span class="statVal">${days}${days === 1 ? " day" : " days"}</span>`, "stat", "", 'data-stat="streak"')}${btn("stats", "Daily points", icon("zap") + `<span class="statVal">${xp} XP today</span>`, "stat", "", 'data-stat="xp"')}</div>
+    <div class="switches">${ic("toggleScene", isMeadow ? "Switch to Koi pond" : "Switch to Meadow home", isMeadow ? "droplets" : "flower-2", "toggle sceneBtn")}<div class="segment" role="group" aria-label="Time of day">${toggle(light(), "sun", "Daylight", "daylight")}${toggle(!light(), "moon", "Night", "nighttime")}</div>${ic("settings", "Settings", "settings", "toggle msettings")}</div>
+  </div>
+  ${
+    view === "today"
+      ? isMeadow
+        ? meadowPlants(lights, btn, esc, all) + meadowCat()
+        : floatingLights(lights, btn, esc, all)
+      : ""
+  }
+</section>`;
+}
+
+let animateNextView = false;
+function render() {
+  applyMode();
+  document.body.classList.toggle("wideRail", expanded);
+  const hdr = $("header");
+  const existingRail = $(".rail", hdr);
+  if (existingRail) {
+    existingRail.classList.toggle("expanded", expanded);
+    const expBtn = $('[data-do="expand"]', existingRail);
+    if (expBtn) expBtn.setAttribute("aria-expanded", String(expanded));
+    const av = $(".avatar", existingRail);
+    if (av) av.textContent = (state.profile || "S")[0].toUpperCase();
+    existingRail.querySelectorAll(".railbtn[data-do]").forEach((b) => {
+      const act = b.dataset.do;
+      const active =
+        act === view || (act === "more" && view in extras);
+      b.classList.toggle("active", active);
+      if (active) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+  } else {
+    hdr.innerHTML = rail();
+  }
+  const items = goals();
+  const shouldEnter = animateNextView && !reduceMotion.matches;
+  animateNextView = false;
+  main.innerHTML = `<div class="wrap">${hero(greetingText(), items)}${storage ? "" : "<p>Saving is unavailable. Export your entries before leaving.</p>"}<div class="viewStage ${shouldEnter ? "entering" : ""}">${{ today: dashboard, week: weekView, garden: gardenView, journal: journalView, shelf: shelfView, money: moneyView, vision: visionView, project: projectView, reset: resetView }[view](items)}</div></div>`;
+  draw();
+  initSleep();
+  positionLights();
+  startScene();
+  if (view === "week" && weekMode() === "grid") initTimeGrid();
+}
+
+function sparkleTile(tile) {
+  if (!tile || reduceMotion.matches) return;
+  tile.querySelector(".tileSparkLayer")?.remove();
+  const layer = document.createElement("span");
+  layer.className = "tileSparkLayer";
+  layer.setAttribute("aria-hidden", "true");
+  const stars = [
+    { x: "70%", y: "74%", dx: "-22px", dy: "-42px", s: 1.05, d: "0ms", ch: "✦" },
+    { x: "82%", y: "66%", dx: "16px", dy: "-46px", s: 1.15, d: "30ms", ch: "✦" },
+    { x: "62%", y: "64%", dx: "-34px", dy: "-26px", s: 0.72, d: "65ms", ch: "✧" },
+    { x: "86%", y: "76%", dx: "22px", dy: "-24px", s: 0.85, d: "85ms", ch: "✦" },
+    { x: "48%", y: "72%", dx: "-16px", dy: "-48px", s: 0.9, d: "100ms", ch: "✦" },
+    { x: "74%", y: "52%", dx: "8px", dy: "-36px", s: 0.78, d: "120ms", ch: "✧" },
+    { x: "34%", y: "64%", dx: "-12px", dy: "-34px", s: 0.75, d: "55ms", ch: "✦" },
+    { x: "58%", y: "50%", dx: "20px", dy: "-30px", s: 0.65, d: "145ms", ch: "•" },
+    { x: "78%", y: "44%", dx: "-10px", dy: "-26px", s: 0.7, d: "160ms", ch: "•" },
+  ];
+  layer.innerHTML =
+    `<i class="tileGlowWave"></i>` +
+    stars
+      .map(
+        (c) =>
+          `<i class="tileSpark" style="left:${c.x};top:${c.y};--dx:${c.dx};--dy:${c.dy};--sc:${c.s};animation-delay:${c.d}">${c.ch}</i>`,
+      )
+      .join("") +
+    `<em class="tileXpPop">+20 XP</em>`;
+  tile.append(layer);
+  setTimeout(() => layer.remove(), 980);
+}
+
+function sparklePlant(plant) {
+  if (!plant || reduceMotion.matches) return;
+  plant.querySelector(".plantSparkLayer")?.remove();
+  const layer = document.createElement("span");
+  layer.className = "plantSparkLayer";
+  layer.setAttribute("aria-hidden", "true");
+  const coords = [
+    { x: "50%", y: "26%", dx: "-22px", dy: "-28px", d: "60ms", ch: "✦" },
+    { x: "52%", y: "24%", dx: "22px", dy: "-26px", d: "110ms", ch: "✦" },
+    { x: "44%", y: "36%", dx: "-26px", dy: "-14px", d: "140ms", ch: "✧" },
+    { x: "58%", y: "36%", dx: "26px", dy: "-14px", d: "170ms", ch: "✧" },
+    { x: "50%", y: "18%", dx: "0px", dy: "-30px", d: "30ms", ch: "✦" },
+    { x: "48%", y: "44%", dx: "-14px", dy: "-36px", d: "190ms", ch: "•" },
+  ];
+  layer.innerHTML = coords
+    .map(
+      (c) =>
+        `<i class="plantSpark" style="left:${c.x};top:${c.y};--dx:${c.dx};--dy:${c.dy};animation-delay:${c.d}">${c.ch}</i>`,
+    )
+    .join("");
+  plant.append(layer);
+  setTimeout(() => layer.remove(), 960);
+}
+
+// Surgical updates: animate only what changed on Today without rebuilding <main>
+function syncTodayState(changedKey = null) {
+  if (view !== "today") return false;
+  const items = goals();
+  const { lights, total, n, all, xp, days } = computeStats(items);
+  const isMeadow = sceneKind() === "meadow";
+
+  const label = $(".lightsLabel");
+  if (label)
+    label.textContent = isMeadow
+      ? all
+        ? "All flowers in bloom!"
+        : `${n} of ${total} in bloom`
+      : all
+        ? "All lights glowing!"
+        : `${n} of ${total} lights glowing`;
+  const streakEl = $('[data-stat="streak"] .statVal');
+  if (streakEl) streakEl.textContent = `${days}${days === 1 ? " day" : " days"}`;
+  const xpEl = $('[data-stat="xp"] .statVal');
+  if (xpEl) xpEl.textContent = `${xp} XP today`;
+
+  const cord = $(".cord");
+  if (cord) cord.classList.toggle("allLit", all);
+  const garden = $(".meadowGarden");
+  if (garden) garden.classList.toggle("allBloomed", all);
+
+  const doneCount = items.filter((a) => a.on).length;
+  const trackerSub = $(".tracker .row p");
+  if (trackerSub)
+    trackerSub.textContent =
+      doneCount === items.length
+        ? "All habits complete"
+        : `${doneCount} of ${items.length} done`;
+
+  // Update Daily Focus Strip completion ring live in place
+  const dayTasks = tasks(day);
+  const flowTotal = items.length + dayTasks.length;
+  const flowDone = doneCount + dayTasks.filter((t) => t.done).length;
+  const flowPct = flowTotal ? Math.round((flowDone / flowTotal) * 100) : 0;
+  const dsStrong = $(".dsProgress strong");
+  if (dsStrong) dsStrong.textContent = flowPct + "%";
+  const dsArc = $(".dsRing circle:nth-child(2)");
+  if (dsArc) dsArc.setAttribute("stroke-dashoffset", String(100 - flowPct));
+
+  const minis = document.querySelectorAll(
+    isMeadow ? ".minis .miniBloom" : ".minis .jewel",
+  );
+  lights.forEach((a, i) => {
+    const pendant = $(`.pendant[data-idx="${i}"]`);
+    if (pendant) {
+      const h = $(".hang", pendant);
+      if (h) {
+        h.classList.toggle("lit", a.on);
+        h.setAttribute("aria-pressed", String(a.on));
+        h.setAttribute("aria-label", a.label);
+        h.title = a.label;
+        const j = $(".jewel", h);
+        if (j) j.classList.toggle("on", a.on);
+        const sm = $(".tip small", h);
+        if (sm) sm.textContent = a.info;
+      }
+    }
+    const slot = $(`.meadowSlot[data-idx="${i}"]`);
+    if (slot) {
+      const plant = $(".meadowPlant", slot);
+      if (plant) {
+        const wasBloomed = plant.classList.contains("bloomed");
+        plant.classList.toggle("bloomed", a.on);
+        plant.setAttribute("aria-pressed", String(a.on));
+        plant.setAttribute("aria-label", a.label);
+        plant.title = a.label;
+        const svg = $(".meadowSvg", plant);
+        if (svg) svg.classList.toggle("bloomed", a.on);
+        const sm = $(".tip small", plant);
+        if (sm) sm.textContent = a.info;
+        if (!wasBloomed && a.on) sparklePlant(plant);
+      }
+    }
+    if (minis[i]) minis[i].classList.toggle(isMeadow ? "bloomed" : "on", a.on);
+  });
+
+  let needIcons = false;
+  items.forEach((a, i) => {
+    const tile = $(`.tile[data-idx="${i}"]`);
+    if (!tile) return;
+    const wasOn = tile.classList.contains("marked");
+    const prog = a.progress ?? (a.on ? 1 : 0);
+    tile.classList.toggle("marked", a.on);
+    tile.classList.toggle("partial", prog > 0 && prog < 1);
+    tile.style.setProperty("--fill", String(prog));
+    tile.setAttribute("aria-pressed", String(a.on));
+    tile.setAttribute("aria-label", a.label);
+    tile.title = a.label;
+    const sm = $(".caption small", tile);
+    if (sm) sm.textContent = a.info;
+    const j = $(".jewel", tile);
+    if (j) j.classList.toggle("on", a.on);
+    const tb = $(".tileBloom", tile);
+    if (tb) tb.classList.toggle("bloomed", a.on);
+    if (wasOn !== a.on) {
+      const stamp = $(".stamp", tile);
+      if (stamp) {
+        stamp.innerHTML = icon(a.on ? "check" : a.icon);
+        needIcons = true;
+      }
+      if (isMeadow && a.on) sparkleTile(tile);
+    }
+    const badge = $(".tileStreak", tile);
+    if (badge) {
+      if (a.streakCount > 0) {
+        badge.hidden = false;
+        badge.innerHTML = icon("flame") + `<span>${a.streakCount}</span>`;
+        needIcons = true;
+      } else {
+        badge.hidden = true;
+      }
+    }
+  });
+  if (needIcons) draw();
+  if (changedKey) celebrate(changedKey, true);
+  if (all && changedKey && !wasAllLit)
+    showCelebration(
+      isMeadow ? "Meadow in full bloom" : "All lights glowing",
+      isMeadow
+        ? "Every flower in your meadow is open today."
+        : "Every light on the pond is awake today.",
+    );
+  wasAllLit = all;
+  return true;
+}
+let wasAllLit = false;
+
+function showCelebration(title, subtitle) {
+  const existing = $("#celebrateOverlay");
+  existing?.remove();
+  const el = document.createElement("div");
+  el.id = "celebrateOverlay";
+  el.className = "celebrateOverlay";
+  el.setAttribute("role", "status");
+  const confettiColors = ["#ffd479", "#ff9ec4", "#b8a6ff", "#8ee0c4", "#8fd4ff", "#ffb894"];
+  const dots = reduceMotion.matches
+    ? ""
+    : Array.from({ length: 48 }, (_, i) => {
+        const left = ((i * 29 + (i % 5) * 7) % 96) + 2;
+        const delay = ((i % 12) * 0.14).toFixed(2);
+        const dur = (2.2 + (i % 5) * 0.35).toFixed(2);
+        const col = confettiColors[i % confettiColors.length];
+        const rot = ((i * 47) % 360) + "deg";
+        return `<i class="cConfetti" style="left:${left}%;--cc:${col};--rot:${rot};animation-delay:${delay}s;animation-duration:${dur}s"></i>`;
+      }).join("");
+  el.innerHTML = `${dots}<div class="celebrateCard">
+    <div class="celebrateEmblem">${icon("sprout")}</div>
+    <span class="celebrateKicker">Milestone</span>
+    <h2>${esc(title)}</h2>
+    <p>${esc(subtitle)}</p>
+    ${btn("closeCelebrate", "Dismiss celebration", "Lovely", "primary")}
+  </div>`;
+  document.body.append(el);
+  draw();
+  setTimeout(() => {
+    if (el.isConnected) el.classList.add("shown");
+  }, 16);
+}
+
+function toggleDaylightInPlace(isDay) {
+  state.daylight = isDay;
+  applyMode();
+  const heroEl = $(".hero");
+  if (!heroEl) return render();
+  heroEl.classList.toggle("daylight", isDay);
+  const dayBtn = $('[data-do="daylight"]', heroEl);
+  const nightBtn = $('[data-do="nighttime"]', heroEl);
+  if (dayBtn) {
+    dayBtn.classList.toggle("pressed", isDay);
+    dayBtn.setAttribute("aria-pressed", String(isDay));
+  }
+  if (nightBtn) {
+    nightBtn.classList.toggle("pressed", !isDay);
+    nightBtn.setAttribute("aria-pressed", String(!isDay));
+  }
+  if (view === "today") {
+    const h1 = $(".greeting h1", heroEl);
+    if (h1) h1.textContent = greetingText();
+  }
+  save();
+}
+
+function patchWaterInPlace(before, after) {
+  if (view !== "today") return false;
+  const sub = $(".water .row p");
+  if (sub) sub.textContent = `${after} of 8 glasses`;
+  const glassBtn = $(".water .glass");
+  if (!glassBtn) return false;
+
+  const fluid = $(".fluid", glassBtn);
+  const targetY = 171 - Math.min(after, 8) * 17;
+  const prevY = 171 - Math.min(before, 8) * 17;
+
+  // Toggle water surface & bubbles cleanly without replacing outer SVG
+  const liquidBody = $(".waterSurface", glassBtn);
+  const bubbles = $(".bubbles", glassBtn);
+  const lemon = $(".lemonSlice", glassBtn);
+  const caustic = $(".waterCaustic", glassBtn);
+
+  if (liquidBody) liquidBody.style.opacity = after > 0 ? "1" : "0";
+  if (bubbles) bubbles.style.opacity = after > 0 ? "1" : "0";
+  if (caustic) caustic.style.opacity = after > 0 ? String(0.28 + Math.min(after, 8) * 0.045) : "0.18";
+
+  if (fluid) {
+    fluid.setAttribute("transform", `translate(0,${targetY})`);
+    if (!reduceMotion.matches && before !== after) {
+      fluid.animate(
+        [
+          { transform: `translateY(${prevY}px)` },
+          { transform: `translateY(${targetY}px)` },
+        ],
+        { duration: 640, delay: after > before ? 160 : 0, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+    }
+  }
+
+  // Trigger animated glass water pitcher pouring into the ice-filled glass (reference video 0:22-0:24)
+  if (after > before && !reduceMotion.matches) {
+    glassBtn.classList.remove("pouring");
+    void glassBtn.offsetWidth;
+    glassBtn.classList.add("pouring");
+    clearTimeout(glassBtn._pourTimer);
+    glassBtn._pourTimer = setTimeout(() => {
+      glassBtn.classList.remove("pouring");
+    }, 980);
+  }
+
+  if (lemon) {
+    const unlocked = after >= 8;
+    const wasUnlocked = before >= 8;
+    lemon.classList.toggle("shown", unlocked);
+    if (unlocked && !wasUnlocked && !reduceMotion.matches) {
+      lemon.animate(
+        [
+          { opacity: 0, transform: "translate(158px, 18px) scale(0.55) rotate(-18deg)" },
+          { opacity: 1, transform: "translate(158px, 27px) scale(1) rotate(0deg)" },
+        ],
+        { duration: 480, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+    }
+  }
+
+  syncTodayState("water");
+  save();
+  return true;
+}
+
+function patchTaskInPlace(taskId) {
+  const row = $(`.task[data-task="${taskId}"]`);
+  const t = state.tasks.find((x) => x.id === taskId);
+  if (!row || !t) return false;
+  row.classList.toggle("done", t.done);
+  const tick = $(".tick", row);
+  if (tick) {
+    tick.innerHTML = t.done ? icon("check") : "";
+    const lbl = (t.done ? "Reopen " : "Complete ") + t.title;
+    tick.setAttribute("aria-label", lbl);
+    tick.setAttribute("aria-pressed", String(t.done));
+    tick.title = lbl;
+    draw();
+  }
+  const list = tasks(day);
+  const done = list.filter((x) => x.done).length;
+  const countEl = $(".tasks .count");
+  if (countEl) countEl.textContent = `${done} of ${list.length} done`;
+  if (view === "today") syncTodayState();
+  save();
+  return true;
+}
+
+function patchMoodInPlace(moodIdx) {
+  document.querySelectorAll(".faces .face").forEach((el) => {
+    const selected = +el.dataset.id === moodIdx;
+    el.classList.toggle("selected", selected);
+    el.setAttribute("aria-pressed", String(selected));
+  });
+  if (view === "today") syncTodayState("mood");
+  save();
+}
+
+function patchMoodTagInPlace(tag) {
+  const d = getDay();
+  const cur = Array.isArray(d.tags) ? [...d.tags] : [];
+  const has = cur.includes(tag);
+  d.tags = has ? cur.filter((x) => x !== tag) : [...cur, tag];
+  document.querySelectorAll(`.moodTag[data-id="${tag}"]`).forEach((el) => {
+    el.classList.toggle("selected", !has);
+    el.setAttribute("aria-pressed", String(!has));
+  });
+  save();
+}
+
+function petMeadowCat() {
+  const cat = $(".meadowCat");
+  if (!cat) return;
+  const d = getDay();
+  d.catPets = (d.catPets || 0) + 1;
+  save();
+  playSoftSound("cat");
+
+  const line = CAT_REACTIONS[catReactionIdx % CAT_REACTIONS.length];
+  catReactionIdx++;
+  const bubble = $(".catBubble", cat);
+  if (bubble) {
+    bubble.textContent = line;
+    bubble.classList.remove("shown");
+    void bubble.offsetWidth;
+    bubble.classList.add("shown");
+    clearTimeout(cat._bTimer);
+    cat._bTimer = setTimeout(() => bubble.classList.remove("shown"), 1750);
+  }
+  cat.classList.remove("petted");
+  void cat.offsetWidth;
+  cat.classList.add("petted");
+  clearTimeout(cat._pTimer);
+  cat._pTimer = setTimeout(() => cat.classList.remove("petted"), 1450);
+
+  const hearts = $(".catHearts", cat);
+  if (hearts && !reduceMotion.matches) {
+    hearts.innerHTML = [
+      { x: "32%", dx: "-16px", dy: "-38px", d: "0ms", ch: "♥" },
+      { x: "54%", dx: "12px", dy: "-44px", d: "65ms", ch: "♡" },
+      { x: "66%", dx: "22px", dy: "-34px", d: "120ms", ch: "✦" },
+      { x: "42%", dx: "-6px", dy: "-50px", d: "160ms", ch: "♥" },
+      { x: "58%", dx: "18px", dy: "-46px", d: "210ms", ch: "♥" },
+    ]
+      .map(
+        (h) =>
+          `<i class="catHeart" style="left:${h.x};--dx:${h.dx};--dy:${h.dy};animation-delay:${h.d}">${h.ch}</i>`,
+      )
+      .join("");
+    clearTimeout(cat._hTimer);
+    cat._hTimer = setTimeout(() => {
+      if (hearts.isConnected) hearts.innerHTML = "";
+    }, 1100);
+  }
+}
+
+function prettyCandidateSummary(item) {
+  if (item.kind === "expense")
+    return `${item.title} · ${money(item.amount, item.currency || "INR")}`;
+  if (item.kind === "water")
+    return `+${item.n} ${item.n === 1 ? "glass" : "glasses"} of water`;
+  if (item.kind === "read")
+    return `+${item.n} ${item.n === 1 ? "page" : "pages"} logged`;
+  const parts = [];
+  if (item.day) parts.push(fmt(item.day, { weekday: "short", day: "numeric", month: "short" }));
+  if (item.time) parts.push(timeLabel(item.time));
+  return parts.join(" · ") || "Today";
+}
+
+function renderCapturePreview() {
+  const box = $("#capturePreview");
+  if (!box) return;
+  const analysis = analyzeCapture(draft, day);
+  if (!analysis.primary) {
+    box.innerHTML = "";
+    box.hidden = true;
+    return;
+  }
+  if (captureChoice >= analysis.candidates.length) captureChoice = 0;
+  box.hidden = false;
+  const kindIcon = (k) =>
+    k === "expense"
+      ? "wallet"
+      : k === "water"
+        ? "droplets"
+        : k === "read"
+          ? "book-open"
+          : "list-checks";
+  const kindTag = (k) =>
+    k === "expense" ? "Expense" : k === "water" ? "Water" : k === "read" ? "Reading" : "Task";
+
+  if (!analysis.ambiguous) {
+    const c = analysis.candidates[0];
+    const headline = c.item.title || c.label;
+    box.innerHTML = `<div class="spotCard">
+      <div class="spotLeft">${icon(kindIcon(c.item.kind))}<div><strong>${esc(headline)}</strong><small>${esc(prettyCandidateSummary(c.item))}</small></div></div>
+      <span class="spotTag kind-${c.item.kind}">${kindTag(c.item.kind)}</span>
+    </div>`;
+  } else {
+    box.innerHTML = `<div class="previewHead"><span>Choose how to save</span></div><div class="previewChoices" role="radiogroup" aria-label="Capture interpretation">${analysis.candidates
+      .map((c, i) => {
+        const headline = c.item.title || c.label;
+        return `<button type="button" role="radio" aria-checked="${i === captureChoice}" data-do="pickCapture" data-id="${i}" class="previewChoice ${i === captureChoice ? "selected" : ""}">${icon(kindIcon(c.item.kind))}<span><b>${esc(headline)}</b><small>${esc(c.label)} · ${esc(prettyCandidateSummary(c.item))}</small></span><em class="spotTag kind-${c.item.kind}">${kindTag(c.item.kind)}</em></button>`;
+      })
+      .join("")}</div>`;
+  }
+  draw();
+}
+
+function showCapture() {
+  captureChoice = 0;
+  open(
+    "Quick capture",
+    `<div id="capture">${icon("sparkles")}<input autofocus aria-label="Quick capture" autocomplete="off" maxlength="180" placeholder="Dinner with Maya Friday 7pm…" value="${esc(draft)}"><button aria-label="Add entry" class="add">${icon("plus")}</button></div><div id="capturePreview" class="capturePreview" aria-live="polite" hidden></div><div class="captureFoot"><span><kbd>Enter</kbd> to add · <kbd>Esc</kbd> to dismiss</span></div><p class="captureHint">Try “Piano Friday 3pm”, “metro ₹60”, “coffee 150” or “drank 2 glasses of water”.</p>`,
+    () => capture({ preventDefault() {} }),
+  );
+  const input = $("#capture input");
+  input.oninput = (e) => {
+    draft = e.target.value;
+    captureChoice = 0;
+    renderCapturePreview();
+  };
+  renderCapturePreview();
+  input.focus();
+}
+
+function taskRow(t, compact = false) {
+  const isGrabbed = kbGrab && kbGrab.id === t.id;
+  const prio = t.priority || "";
+  const [pTag, pLabel] = PRIORITY_META[prio] || PRIORITY_META[""];
+  const prioCtrl = btn(
+    "cyclePriority",
+    pLabel + " · click to cycle",
+    pTag ? `<span>${pTag}</span>` : `<i class="prioDot"></i>`,
+    "prioBtn " + (prio ? "is-" + prio : ""),
+    t.id,
+  );
+  const tools = compact
+    ? `<div class="taskCompactTools">${prioCtrl}${ic("scheduleQuick", "Move or reschedule " + t.title, "calendar-range", "circle moveBtn", t.id)}</div>`
+    : prioCtrl;
+  return `<div class="task ${t.done ? "done" : ""} ${prio ? "prio-" + prio : ""} ${isGrabbed ? "grabbed" : ""}" draggable="${compact}" data-task="${t.id}">${btn("check", (t.done ? "Reopen " : "Complete ") + t.title, t.done ? icon("check") : "", "tick", t.id, `aria-pressed="${t.done}"`)}${btn("editTask", "Edit " + t.title, `<span>${esc(t.title)}</span>${t.time ? `<small>${timeLabel(t.time)}${compact ? " · " + t.minutes + " min" : ""}</small>` : ""}`, "tasklabel", t.id)}${tools}</div>`;
+}
+
+function moodTagsHtml(tags = []) {
+  const active = Array.isArray(tags) ? tags : [];
+  return `<div class="moodTags" role="group" aria-label="Mood feelings">${MOOD_TAGS.map(
+    (tag) =>
+      btn(
+        "toggleMoodTag",
+        "Tag feeling " + tag,
+        tag,
+        "moodTag " + (active.includes(tag) ? "selected" : ""),
+        tag,
+        `aria-pressed="${active.includes(tag)}"`,
+      ),
+  ).join("")}</div>`;
+}
+
+function pomodoroCard(list, d) {
+  const pct = pomo.total > 0 ? ((pomo.total - pomo.seconds) / pomo.total) * 100 : 0;
+  const openTasks = list.filter((t) => !t.done);
+  const sessions = d.pomodoros || 0;
+  return `<section class="card pomoCard ${pomo.running ? "isRunning" : ""}">
+    <div class="row">
+      <div><h2>${icon("timer")}Focus</h2><p>${sessions ? `${sessions} ${sessions === 1 ? "session" : "sessions"} · ${sessions * 25}m today` : "Pomodoro focus timer"}</p></div>
+      <div class="inline">
+        ${ic("pomoSound", pomo.sound ? "Mute chime" : "Enable chime", "music-2", "circle tinted " + (pomo.sound ? "" : "isMuted"))}
+      </div>
+    </div>
+    <div class="pomoModes" role="tablist" aria-label="Timer mode">
+      ${Object.entries(POMO_MODES)
+        .map(([k, [lbl]]) =>
+          btn(
+            "pomoMode",
+            lbl,
+            lbl,
+            "pomoTab " + (pomo.mode === k ? "active" : ""),
+            k,
+            `role="tab" aria-selected="${pomo.mode === k}"`,
+          ),
+        )
+        .join("")}
+    </div>
+    <div class="pomoDialWrap">
+      <svg class="pomoDial" viewBox="0 0 148 148" aria-hidden="true">
+        <circle cx="74" cy="74" r="62" fill="none" stroke="currentColor" stroke-opacity="0.14" stroke-width="7"/>
+        <circle class="pomoArc" cx="74" cy="74" r="62" fill="none" stroke="var(--accent)" stroke-width="7" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="${(100 - pct).toFixed(2)}" transform="rotate(-90 74 74)"/>
+      </svg>
+      <div class="pomoCenter">
+        <strong class="pomoClock">${formatClock(pomo.seconds)}</strong>
+        <small>${POMO_MODES[pomo.mode][0]}</small>
+      </div>
+    </div>
+    ${
+      openTasks.length
+        ? `<label class="pomoTaskPick"><span class="visually-hidden">Task to focus on</span><select class="glassSelect pomoSelect" data-pomo-task="1"><option value="">Focusing freely…</option>${openTasks
+            .map(
+              (t) =>
+                `<option value="${esc(t.id)}" ${pomo.taskId === t.id ? "selected" : ""}>${t.priority === "high" ? "★ " : ""}${esc(t.title)}</option>`,
+            )
+            .join("")}</select></label>`
+        : ""
+    }
+    <div class="pomoControls">
+      ${ic("pomoReset", "Reset timer", "rotate-ccw", "circle tinted")}
+      ${btn("pomoToggle", pomo.running ? "Pause timer" : "Start focus timer", icon(pomo.running ? "pause" : "play") + (pomo.running ? "Pause" : "Start"), "primary pomoToggleBtn")}
+      ${ic("pomoSkip", "Log session & next", "chevrons-right", "circle tinted")}
+    </div>
+  </section>`;
+}
+
+function dailyFocusStrip(items, list, current) {
+  const totalCount = items.length + list.length;
+  const doneCount = items.filter((a) => a.on).length + list.filter((t) => t.done).length;
+  const pct = totalCount ? Math.round((doneCount / totalCount) * 100) : 0;
+  const topPrios = list.filter((t) => !t.done && (t.priority === "high" || t.priority === "medium")).slice(0, 3);
+  return `<section class="card dailySummary" aria-label="Daily dashboard overview">
+    <div class="dsProgress">
+      <svg class="dsRing" viewBox="0 0 48 48" aria-hidden="true">
+        <circle cx="24" cy="24" r="19" fill="none" stroke="currentColor" stroke-opacity="0.16" stroke-width="4.5"/>
+        <circle cx="24" cy="24" r="19" fill="none" stroke="var(--accent)" stroke-width="4.5" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="${100 - pct}" transform="rotate(-90 24 24)"/>
+      </svg>
+      <div><strong>${pct}%</strong><small>Today’s flow</small></div>
+    </div>
+    <div class="dsPrios">
+      <span class="dsLabel">${icon("star")}Top priorities</span>
+      <div class="dsPrioList">
+        ${
+          topPrios.length
+            ? topPrios
+                .map((t) =>
+                  btn(
+                    "check",
+                    "Complete priority " + t.title,
+                    `<i class="dsDot is-${t.priority}"></i><span>${esc(t.title)}</span>`,
+                    "dsChip",
+                    t.id,
+                  ),
+                )
+                .join("")
+            : btn("newPriority", "Add a top priority", icon("plus") + "Pin a top priority", "dsChip emptyChip")
+        }
+      </div>
+    </div>
+    <div class="dsQuick">
+      ${btn("pomoToggle", "Toggle focus timer", icon("timer") + `<span class="pomoMiniTime">${pomo.running ? POMO_MODES[pomo.mode][0] + " · " + formatClock(pomo.seconds) : formatClock(pomo.seconds) + " focus"}</span>`, "dsPill")}
+      ${current ? btn("book", "Update " + current.title, icon("book-open") + `<span>${esc(current.title)} · ${Math.round((current.page / (current.total || 1)) * 100)}%</span>`, "dsPill", current.id) : ""}
+    </div>
+  </section>`;
+}
+
+function dashboard(items) {
+  const list = tasks(day),
+    shownList =
+      taskFilter === "priority"
+        ? list.filter((t) => t.priority === "high" || t.priority === "medium" || t.priority === "low")
+        : list,
+    done = list.filter((t) => t.done).length,
+    d = getDay(),
+    current = state.books.find((b) => b.page < b.total);
+  const n = items.filter((a) => a.on).length;
+  const isMeadow = sceneKind() === "meadow";
+  return `${dailyFocusStrip(items, list, current)}<div class="board">
+ <section class="card tracker"><div class="row"><div><h2>Habits</h2><p>${n === items.length ? "All habits complete" : n + " of " + items.length + " done"}</p></div><div class="inline"><div class="minis ${isMeadow ? "minisMeadow" : ""}" aria-hidden="true">${items
+   .slice(0, 8)
+   .map((a, i) => (isMeadow ? miniBloom(i, a.on, "miniBloom") : jewel(i, a.on)))
+   .join(
+     "",
+   )}</div>${ic("newHabit", "New habit", "plus", "circle tinted")}</div></div>
+ <div class="tiles">${items.map((a, i) => { const prog = a.progress ?? (a.on ? 1 : 0); return `<button type="button" data-do="${a.action}" data-id="${esc(a.id)}" aria-label="${esc(a.label)}" aria-pressed="${a.on}" class="tile ${a.on ? "marked" : ""} ${prog > 0 && prog < 1 ? "partial" : ""}" data-idx="${i}" style="--hue:${colors[i % 8]};--fill:${prog}">${isMeadow ? '<span class="tileFill" aria-hidden="true"></span>' : ""}<div class="tileTop"><span class="stamp">${icon(a.on ? "check" : a.icon)}</span><span class="tileStreak" ${a.streakCount > 0 ? "" : "hidden"}>${a.streakCount > 0 ? icon("flame") + `<span>${a.streakCount}</span>` : ""}</span></div><span class="caption">${esc(a.title)}<small>${esc(a.info)}</small></span>${isMeadow ? miniBloom(i, a.on, "tileBloom") : jewel(i, a.on)}</button>`; }).join("")}${btn("newHabit", "Add a habit", icon("plus") + "New habit", "tile another")}</div>
+ </section>
+ <section class="card water"><div class="row"><div><h2>Drink water</h2><p>${d.water || 0} of 8 glasses</p></div>${icon("droplets")}</div>
+ <div class="well">${glass(d.water || 0)}</div>
+ <div class="pourrow">${ic("less", "Remove a glass", "minus", "circle tinted")}${btn("pour", "Add one glass", icon("plus") + " Pour a glass", "pour")}</div></section>
+ <section class="card tasks">${heading("list-checks", "Priority & tasks", `<div class="inline"><div class="miniTabs" role="tablist" aria-label="Task filter">${btn("taskFilter", "All tasks", "All", "miniTab " + (taskFilter === "all" ? "active" : ""), "all")}${btn("taskFilter", "Priority tasks", "Priority", "miniTab " + (taskFilter === "priority" ? "active" : ""), "priority")}</div>${ic("newTask", "New task", "plus", "circle tinted")}</div>`)}
+ <div class="tasklist">${shownList.map((t) => taskRow(t)).join("") || `<p>${taskFilter === "priority" ? "No prioritized tasks yet — tap any dot or add a top priority." : "A little room to plan your day."}</p>`}</div>
+ <div class="taskFoot"><span class="count">${done} of ${list.length} done</span>${btn("newPriority", "Add a priority task", icon("star") + "Add priority", "textbutton")}</div></section>
+ ${pomodoroCard(list, d)}
+ <section class="card sleep">${heading("moon", "Sleep", ic("rest", "Enter sleep time", "pencil", "circle tinted"))}<div class="night">${sleep(d.sleep)}</div>
+ <div class="sleepweek">${Array.from({ length: 7 }, (_, i) => {
+   const dt = add(day, i - 6),
+     v = state.days[dt]?.sleep;
+   return btn(
+     "goto",
+     fmt(dt) + " · " + (v == null ? "No sleep logged" : displayTime(v)),
+     `<span><i style="height:${((v || 0) / 12) * 100}%"></i></span>${fmt(dt, { weekday: "short" })}`,
+     "sday" + (dt === day ? " activeDay" : ""),
+     dt,
+   );
+ }).join("")}</div></section>
+ <section class="card moods">${heading("smile", "Mood tracker", "", "journal")}${faces(d.mood)}${moodTagsHtml(d.tags)}${btn("note", "Write a journal entry", icon("pen-line") + esc(d.note || "Write a little note…"), "noteline")}</section>
+ <section class="card reading">${heading("book-open", "Bookshelf", ic("book", "Add a book", "plus", "circle tinted"), "shelf")}${current ? bookRow(current) : btn("book", "Add a book", "Add your current read", "soft")}</section>
+ <section class="card">${heading("wallet", "Money", ic("expense", "Log expense", "plus", "circle tinted"), "money")}${balance()}</section>
+ <section class="card breathingCard">${heading("wind", "Breathing")}<p>${d.breath ? d.breath + " mindful minutes" : "Take a minute for yourself."}</p>${state.breathQuote?.trim() ? `<blockquote class="cardQuote">“${esc(state.breathQuote.trim())}”</blockquote>` : ""}${btn("breathe", "Breathe for a minute", icon("play") + "Start a minute", "soft")}</section>
+ </div>`;
+}
+
+function glass(n) {
+  const y = 171 - Math.min(n, 8) * 17;
+  return btn(
+    "pour",
+    "Tap glass to fill",
+    `<svg viewBox="0 0 220 245" aria-hidden="true">
+ <defs><clipPath id="cup"><path d="M31 52 L47 214 Q100 228 153 214 L169 52Z"/></clipPath>
+ <linearGradient id="crystal"><stop stop-color="#fff" stop-opacity=".88"/><stop offset=".07" stop-color="#def0ff" stop-opacity=".3"/><stop offset=".24" stop-color="white" stop-opacity=".1"/><stop offset=".55" stop-color="#e5edff" stop-opacity=".04"/><stop offset=".92" stop-color="#d9eeff" stop-opacity=".28"/><stop offset="1" stop-color="white" stop-opacity=".88"/></linearGradient>
+ <linearGradient id="water" x1="0" x2=".25" y1="0" y2="1"><stop stop-color="#d4f6ff" stop-opacity=".92"/><stop offset=".75" stop-color="#4ba7ee" stop-opacity=".62"/><stop offset="1" stop-color="#68c6ff" stop-opacity=".94"/></linearGradient>
+ <linearGradient id="ice" x2=".7" y2="1"><stop stop-color="#fff" stop-opacity=".94"/><stop offset="1" stop-color="#a3d9ff" stop-opacity=".24"/></linearGradient>
+ <linearGradient id="streamGrad" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f2fcff" stop-opacity=".95"/><stop offset=".6" stop-color="#9adfff" stop-opacity=".85"/><stop offset="1" stop-color="#5bb8f5" stop-opacity=".4"/></linearGradient></defs>
+ <g class="waterPitcher" transform="translate(150 32)">
+   <path d="M-26 -14 L-18 18 Q2 24 22 18 L28 -10 Q2 -14 -26 -14 Z" fill="url(#crystal)" stroke="#e6f5ffcc" stroke-width="1.6"/>
+   <path d="M-26 -14 L-33 -10 L-22 -4" fill="none" stroke="#eefaffdd" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+   <path d="M26 -6 C38 -5 38 14 23 13" fill="none" stroke="#e2f3ffbb" stroke-width="2.6" stroke-linecap="round"/>
+   <path d="M-20 4 Q0 8 22 4 L19 16 Q0 21 -17 16 Z" fill="#8bd6ff88"/>
+ </g>
+ <path class="pourStream" d="M112 24 Q109 102 106 200" fill="none" stroke="url(#streamGrad)" stroke-width="5.2" stroke-linecap="round"/>
+ <g transform="translate(0 30)">
+ <ellipse class="waterCaustic" cx="100" cy="197" rx="62" ry="9" fill="#9ed8ff" opacity="${n ? (0.28 + Math.min(n, 8) * 0.045).toFixed(2) : "0.18"}" style="filter:blur(6px)"/>
+ <path class="glassWall" d="M29 21L45 187Q45 203 155 192L171 21" stroke="#dbebff94" fill="url(#crystal)" stroke-width="1.5"/>
+ <ellipse class="glassWall" cx="100" cy="190" rx="54" ry="7" stroke="#ddf5ff96" fill="#cceaff58"/>
+ <g clip-path="url(#cup)" transform="translate(0 -30)"><g transform="translate(0 30)"><g class="fluid" transform="translate(0,${y})">
+ <g class="waterSurface" style="opacity:${n ? 1 : 0};transition:opacity .35s"><path d="M0 0 Q55 -6 100 0 T200 0V200H0" fill="url(#water)"/><ellipse cx="100" cy="0" rx="72" ry="6" fill="#c4ecffa0" stroke="#f0ffff"/></g>
+ <g class="pourSplash"><circle cx="104" cy="-3" r="4.5" fill="#fff" opacity=".85"/><circle cx="94" cy="-6" r="3" fill="#e6faff" opacity=".8"/><circle cx="114" cy="-5" r="3.4" fill="#fff" opacity=".8"/><circle cx="100" cy="4" r="2.6" fill="#dff6ff" opacity=".75"/></g>
+ <g class="iceCubes">${[0, 1, 2].map((i) => `<g class="iceCube ic${i}" transform="translate(${71 + i * 28} ${i === 1 ? -2 : 1}) rotate(${[19, -18, 26][i]})"><rect x="-14" y="-12" width="28" height="25" rx="6" fill="url(#ice)" stroke="#eefeffb8"/><path d="M-11 -9L9 -9L3 -4L-9 -3Z" fill="white" opacity=".7"/><path d="M4 -3L10 -7V8L3 10Z" fill="#ccedff" opacity=".6"/></g>`).join("")}</g>
+ <g class="bubbles" style="opacity:${n ? 1 : 0};transition:opacity .35s">${Array.from({ length: 12 }, (_, i) => `<circle class="bubble" cx="${60 + ((i * 19) % 81)}" cy="${13 + ((i * 17) % 109)}" r="${1 + (i % 3) * 0.67}" fill="none" stroke="#effaff" style="animation-delay:-${i * 0.32}s"/>`).join("")}</g></g></g></g>
+ <ellipse class="glassRim" cx="100" cy="20" rx="71" ry="7" stroke="#ffffffcc" stroke-width="2" fill="#def3ff22"/>
+ <path d="M42 36L55 169" stroke="#ffffff8a" stroke-width="3.5" stroke-linecap="round"/>
+ ${Array.from({ length: 8 }, (_, i) => `<path class="glassTick" d="M${153 - 1.65 * i} ${36 + 17 * i}h-9" stroke="white" opacity=".58" stroke-width="1.7"/>`).join("")}
+ <g class="lemonSlice ${n >= 8 ? "shown" : ""}" transform="translate(158 27)"><circle r="24" fill="#ffcc40" stroke="#fffac5" stroke-width="4"/>${Array.from({ length: 8 }, (_, i) => `<path d="M0 0L0 22" stroke="#fff9d9" stroke-width="2" transform="rotate(${45 * i})"/>`).join("")}</g></g></svg>`,
+    "glass",
+  );
+}
+
+function moonCoords(v) {
+  const t = Math.PI * (1 - (v ?? 7) / 12);
+  return {
+    x: +(135 + 104 * Math.cos(t)).toFixed(2),
+    y: +(117 - 94 * Math.sin(t)).toFixed(2),
+  };
+}
+
+function sleep(v) {
+  const { x, y } = moonCoords(v);
+  return `<svg viewBox="0 0 270 135" role="slider" tabindex="0" aria-label="Hours slept" aria-valuemin="0" aria-valuemax="12" aria-valuenow="${v ?? 0}" aria-valuetext="${esc(sleepValueText(v))}" id="moon">
+ <path d="M31 117A104 94 0 0 1 239 117" fill="none" stroke="currentColor" stroke-width="9" opacity=".24" stroke-linecap="round"/><path id="sleepProgress" d="M31 117A104 94 0 0 1 239 117" fill="none" pathLength="12" stroke="#d9c4ff" stroke-width="9" stroke-linecap="round" stroke-dasharray="${v ?? 0} 20"/>
+ <g fill="currentColor" opacity=".78"><path id="star" d="M0 -7Q1 -1 6 0Q1 1 0 7Q-1 1 -6 0Q-1 -1 0 -7" transform="translate(78,70)"/><use href="#star" x="112" y="5"/><use href="#star" x="-42" y="-36"/><circle cx="116" cy="51" r="1.6"/><circle cx="209" cy="23" r="2.5"/></g>
+ <g id="moonThumb" transform="translate(${x},${y})"><circle r="23" fill="#d1cbff" opacity=".3"/><path d="M-3 -17A17 17 0 1 0 17 5A17 17 0 0 1 -3 -17" stroke="#fff" fill="#f7f4ff" style="filter:drop-shadow(0 0 6px #dbcbff)" stroke-width="1.3"/></g></svg>
+ <strong id="sleepReadout">${v == null ? "– h – m" : displayTime(v)}</strong><small>Drag moon or use arrow keys</small>`;
+}
+
+function updateSleepVisual(v) {
+  const moonSvg = $("#moon");
+  if (!moonSvg) return;
+  const { x, y } = moonCoords(v);
+  const prog = $("#sleepProgress", moonSvg);
+  const thumb = $("#moonThumb", moonSvg);
+  const readout = $("#sleepReadout");
+  if (prog) prog.setAttribute("stroke-dasharray", `${v ?? 0} 20`);
+  if (thumb) thumb.setAttribute("transform", `translate(${x},${y})`);
+  moonSvg.setAttribute("aria-valuenow", String(v ?? 0));
+  moonSvg.setAttribute("aria-valuetext", sleepValueText(v));
+  if (readout) readout.textContent = v == null ? "– h – m" : displayTime(v);
+  const activeBar = $(".sleepweek .sday.activeDay i");
+  if (activeBar) activeBar.style.height = `${((v || 0) / 12) * 100}%`;
+}
+
+function initSleep() {
+  const root = $(".night");
+  if (!root) return;
+  let dragging = false;
+  let undoRecorded = false;
+  function change(v) {
+    const next = Math.max(0, Math.min(12, Math.round(v * 4) / 4));
+    getDay().sleep = next;
+    updateSleepVisual(next);
+  }
+  function drag(e) {
+    if (!dragging) return;
+    const r = root.getBoundingClientRect();
+    const a = Math.atan2(
+      Math.max(0, r.top + (r.width * 117) / 270 - e.clientY),
+      e.clientX - r.left - r.width / 2,
+    );
+    change(Math.round((1 - a / Math.PI) * 48) / 4);
+  }
+  root.onpointerdown = (e) => {
+    e.preventDefault();
+    dragging = true;
+    root.classList.add("dragging");
+    undoRecorded = false;
+    pushUndo("Sleep change");
+    undoRecorded = true;
+    root.setPointerCapture(e.pointerId);
+    drag(e);
+  };
+  root.onpointermove = drag;
+  root.onpointerup = root.onpointercancel = () => {
+    if (!dragging) return;
+    dragging = false;
+    root.classList.remove("dragging");
+    syncTodayState("sleep");
+    save();
+    if (undoRecorded) notify("Sleep · " + displayTime(getDay().sleep), { undo: true });
+  };
+  root.onkeydown = (e) => {
+    const stepMap = {
+      ArrowLeft: -0.25,
+      ArrowDown: -0.25,
+      ArrowRight: 0.25,
+      ArrowUp: 0.25,
+      PageDown: -1,
+      PageUp: 1,
+    };
+    if (e.key in stepMap || e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      pushUndo("Sleep change");
+      const cur = getDay().sleep ?? 7;
+      const next =
+        e.key === "Home" ? 0 : e.key === "End" ? 12 : cur + stepMap[e.key];
+      change(next);
+      syncTodayState("sleep");
+      save();
+      notify("Sleep · " + displayTime(getDay().sleep), { undo: true });
+    }
+  };
+}
+
+const moodHues = ["#f2a194", "#f5be88", "#f6d77d", "#b5d494", "#8fd1b5"];
+function faces(v) {
+  return (
+    '<div class="faces">' +
+    moods
+      .map((s, i) =>
+        btn(
+          "mood",
+          s,
+          `<svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" fill="${moodHues[i]}"/><g stroke="#503f35" stroke-width="2.3" stroke-linecap="round" fill="none">${i === 4 ? '<path d="M13 21q3 -6 6 0m10 0q3 -6 6 0"/>' : '<path d="M16 19v2M32 19v2"/>'}<path d="M16 ${30 - (i - 2)}Q24 ${30 + (i - 2) * 4} 32 ${30 - (i - 2)}"/></g></svg><small>${s}</small>`,
+          "face " + (v === i ? "selected" : ""),
+          i,
+          `aria-pressed="${v === i}" style="--mhue:${moodHues[i]}"`,
+        ),
+      )
+      .join("") +
+    "</div>"
+  );
+}
+
+// Weekly Planner: Compact, Time Grid (with optional 15m snapping), and Touch-Friendly Single-Day Agenda
+function weekToolbar() {
+  const mode = weekMode();
+  const snap = snap15();
+  const tab = (id, label, icName) =>
+    btn(
+      "weekMode",
+      label + " view",
+      icon(icName) + `<span>${label}</span>`,
+      "modeBtn " + (mode === id ? "active" : ""),
+      id,
+      `role="tab" aria-selected="${mode === id}"`,
+    );
+  return `<div class="weekBar">
+    <div class="modeSwitch" role="tablist" aria-label="Week layout">
+      ${tab("compact", "Compact", "layout-grid")}
+      ${tab("grid", "Time grid", "clock-3")}
+      ${tab("agenda", "Agenda", "calendar-days")}
+    </div>
+    <div class="weekMeta">
+      ${
+        mode === "grid"
+          ? btn(
+              "toggleSnap",
+              snap ? "Disable 15-minute snapping" : "Enable 15-minute snapping",
+              icon("sliders-horizontal") +
+                `<span>${snap ? "15m snap · On" : "15m snap · Off"}</span>`,
+              "soft snapToggle " + (snap ? "pressed" : ""),
+              "",
+              `aria-pressed="${snap}"`,
+            )
+          : ""
+      }
+      ${btn("bucket", "Add to bucket", icon("plus") + "Add to bucket", "soft")}
+    </div>
+  </div>`;
+}
+
+function weekCompact(queue) {
+  return `<div class="bucketWrap"><div class="row"><h2>Unscheduled</h2><span class="count">${queue.length} ${queue.length === 1 ? "item" : "items"}</span></div><div class="bucket" data-drop="">${queue.map((t) => taskRow(t, true)).join("") || "<p>Keep an idea here until you find time for it.</p>"}</div></div>
+  <p class="weekHint">Drag a task to a day, tap its calendar icon to reschedule with keyboard or touch, or tap its title to edit.</p>
+  <div class="week">${Array.from({ length: 7 }, (_, i) => {
+    const d = add(monday(day), i);
+    return `<section data-drop="${d}" class="${d === today() ? "current" : ""}"><div class="row">${btn("goto", "Open " + d, fmt(d, { weekday: "short", day: "numeric" }), "link", d)}${ic("newTask", "Plan " + d, "plus", "circle", d)}</div>${tasks(
+      d,
+    )
+      .map((t) => taskRow(t, true))
+      .join("")}</section>`;
+  }).join("")}</div>`;
+}
+
+function timeGridBounds(weekDays) {
+  let startH = 6;
+  let endH = 22;
+  for (const d of weekDays) {
+    for (const t of tasks(d)) {
+      const m = parseTimeMinutes(t.time);
+      if (m == null) continue;
+      startH = Math.min(startH, Math.floor(m / 60));
+      endH = Math.max(endH, Math.min(24, Math.ceil((m + (t.minutes || 30)) / 60)));
+    }
+  }
+  return { startH, endH };
+}
+
+function taskTone(t) {
+  const s = String(t.title || "");
+  if (/walk|run|gym|yoga|move|morning|breakfast|stretch/i.test(s)) return "tone-amber";
+  if (/study|work|deep|code|data|revise|class|meeting|design|review|plan/i.test(s)) return "tone-sky";
+  if (/dinner|lunch|coffee|call|friend|family|date|party|sofia/i.test(s)) return "tone-rose";
+  if (/read|music|piano|guitar|track|write|journal|paint|art|book/i.test(s)) return "tone-sage";
+  const m = parseTimeMinutes(t.time);
+  if (m != null && m < 11 * 60) return "tone-amber";
+  if (m != null && m >= 18 * 60) return "tone-rose";
+  return "tone-violet";
+}
+
+function weekTimeGrid(queue) {
+  const startMon = monday(day);
+  const weekDays = Array.from({ length: 7 }, (_, i) => add(startMon, i));
+  const { startH, endH } = timeGridBounds(weekDays);
+  const hours = Array.from({ length: endH - startH }, (_, i) => startH + i);
+  const HOUR_PX = 68;
+  const totalPx = hours.length * HOUR_PX;
+  const snap = snap15();
+  const nowDate = new Date();
+  const nowMins = nowDate.getHours() * 60 + nowDate.getMinutes();
+  const nowTop =
+    nowMins >= startH * 60 && nowMins <= endH * 60
+      ? ((nowMins - startH * 60) / 60) * HOUR_PX
+      : null;
+
+  return `<div class="bucketWrap compactBucket"><div class="row"><h2>Unscheduled</h2><span class="count">${queue.length} ${queue.length === 1 ? "item" : "items"}</span></div><div class="bucket" data-drop="">${queue.map((t) => taskRow(t, true)).join("") || "<p>Drag tasks here to unschedule, or drag them onto any time slot below.</p>"}</div></div>
+  <p class="weekHint">${snap ? "Snapping to 15-minute intervals." : "Free 5-minute placement."} Drag a block to reschedule, click an empty slot to add, or press Move then Arrow keys to move with the keyboard.</p>
+  <div class="timegridScroll" data-start-h="${startH}" data-end-h="${endH}" data-hour-px="${HOUR_PX}">
+    <div class="timegridHead">
+      <div class="timeCorner">Time</div>
+      ${weekDays
+        .map(
+          (d) =>
+            `<div class="tgDayHead ${d === today() ? "current" : ""}">${btn("goto", "Open " + d, fmt(d, { weekday: "short", day: "numeric" }), "link", d)}${ic("newTask", "Plan " + d, "plus", "circle", d)}</div>`,
+        )
+        .join("")}
+    </div>
+    <div class="tgAllDayRow">
+      <div class="timeCorner">Anytime</div>
+      ${weekDays
+        .map((d) => {
+          const untimed = tasks(d).filter((t) => !t.time);
+          return `<div class="tgAllDayCell" data-drop="${d}">${untimed.map((t) => taskRow(t, true)).join("")}</div>`;
+        })
+        .join("")}
+    </div>
+    <div class="timegridBody ${snap ? "snapped15" : ""}" style="height:${totalPx}px">
+      <div class="timeAxis">${hours
+        .map(
+          (h) =>
+            `<div class="timeLabel" style="height:${HOUR_PX}px">${h === 0 ? "12 AM" : h < 12 ? h + " AM" : h === 12 ? "12 PM" : h - 12 + " PM"}</div>`,
+        )
+        .join("")}</div>
+      ${weekDays
+        .map((d) => {
+          const timed = tasks(d).filter((t) => parseTimeMinutes(t.time) != null);
+          return `<div class="tgCol ${d === today() ? "current" : ""}" data-tg-day="${d}" style="height:${totalPx}px">
+            ${hours
+              .map(
+                (h) =>
+                  `<button type="button" class="tgSlot" data-do="slotAdd" data-id="${d}|${String(h).padStart(2, "0")}:00" aria-label="Add task on ${fmt(d)} at ${timeLabel(String(h).padStart(2, "0") + ":00")}" style="height:${HOUR_PX}px"></button>`,
+              )
+              .join("")}
+            ${timed
+              .map((t) => {
+                const startM = parseTimeMinutes(t.time);
+                const top = ((startM - startH * 60) / 60) * HOUR_PX;
+                const height = Math.max(44, ((t.minutes || 30) / 60) * HOUR_PX);
+                const isGrabbed = kbGrab && kbGrab.id === t.id;
+                return `<div class="gridTask ${taskTone(t)} ${t.done ? "done" : ""} ${isGrabbed ? "grabbed" : ""}" data-grid-task="${t.id}" data-task="${t.id}" style="top:${top}px;height:${height}px">
+                  ${btn("check", (t.done ? "Reopen " : "Complete ") + t.title, t.done ? icon("check") : "", "tick", t.id, `aria-pressed="${t.done}"`)}
+                  ${btn("editTask", "Edit " + t.title, `<strong>${esc(t.title)}</strong><small>${timeLabel(t.time)} · ${t.minutes || 30}m</small>`, "gridTaskBody", t.id)}
+                  ${ic("grabTask", isGrabbed ? "Drop task here" : "Keyboard move " + t.title, "calendar-range", "gridMoveBtn", t.id, `aria-pressed="${isGrabbed}"`)}
+                </div>`;
+              })
+              .join("")}
+            ${d === today() && nowTop != null ? `<div class="nowLine" style="top:${nowTop}px" aria-hidden="true"><i></i></div>` : ""}
+          </div>`;
+        })
+        .join("")}
+    </div>
+  </div>`;
+}
+
+function weekAgenda(queue) {
+  const startMon = monday(day);
+  const weekDays = Array.from({ length: 7 }, (_, i) => add(startMon, i));
+  const dayTasks = tasks(day);
+  const timed = dayTasks
+    .filter((t) => t.time)
+    .sort((a, b) => (parseTimeMinutes(a.time) ?? 0) - (parseTimeMinutes(b.time) ?? 0));
+  const untimed = dayTasks.filter((t) => !t.time);
+  const step = snap15() ? 15 : 5;
+
+  const agendaCard = (t) => {
+    const prio = t.priority || "";
+    const [pTag, pLabel] = PRIORITY_META[prio] || PRIORITY_META[""];
+    return `<article class="agendaItem ${t.done ? "done" : ""}" data-task="${t.id}">
+    <div class="agendaMain">
+      ${btn("check", (t.done ? "Reopen " : "Complete ") + t.title, t.done ? icon("check") : "", "tick", t.id, `aria-pressed="${t.done}"`)}
+      ${btn(
+        "editTask",
+        "Edit " + t.title,
+        `<span class="agendaTime">${t.time ? timeLabel(t.time) : "Anytime"}</span><span class="agendaTitle">${esc(t.title)}</span><small>${t.minutes || 30} min</small>`,
+        "agendaLabel",
+        t.id,
+      )}
+      ${btn("cyclePriority", pLabel + " · click to cycle", pTag ? `<span>${pTag}</span>` : `<i class="prioDot"></i>`, "prioBtn " + (prio ? "is-" + prio : ""), t.id)}
+    </div>
+    <div class="agendaActions" role="group" aria-label="Quick reschedule ${esc(t.title)}">
+      ${btn("nudgeTask", `Earlier by ${step} minutes`, `−${step}m`, "chipBtn", `${t.id}|-${step}`)}
+      ${btn("nudgeTask", `Later by ${step} minutes`, `+${step}m`, "chipBtn", `${t.id}|${step}`)}
+      ${btn("shiftDay", "Move to next day", "Next day", "chipBtn", `${t.id}|1`)}
+      ${btn("unscheduleTask", "Move to unscheduled bucket", "Bucket", "chipBtn", t.id)}
+    </div>
+  </article>`;
+  };
+
+  return `<div class="agendaWrap">
+    <div class="dayStrip" role="tablist" aria-label="Days of the week">
+      ${weekDays
+        .map((d) => {
+          const count = tasks(d).length;
+          return `<button type="button" role="tab" aria-selected="${d === day}" data-do="selectAgendaDay" data-id="${d}" class="dayPill ${d === day ? "selected" : ""} ${d === today() ? "isToday" : ""}">
+            <span class="dpW">${fmt(d, { weekday: "short" })}</span>
+            <strong class="dpN">${date(d).getDate()}</strong>
+            <span class="dpDot ${count ? "has" : ""}" aria-label="${count} tasks">${count || ""}</span>
+          </button>`;
+        })
+        .join("")}
+    </div>
+    <div class="agendaHeader">
+      <div>
+        <h2>${fmt(day, { weekday: "long", day: "numeric", month: "long" })}</h2>
+        <p>${dayTasks.length} ${dayTasks.length === 1 ? "task" : "tasks"} planned</p>
+      </div>
+      ${btn("newTask", "Plan a task for " + fmt(day), icon("plus") + "Plan task", "primary", day)}
+    </div>
+    <div class="agendaList">
+      ${timed.map(agendaCard).join("")}
+      ${untimed.length ? `<h3 class="agendaSub">Anytime</h3>${untimed.map(agendaCard).join("")}` : ""}
+      ${!dayTasks.length ? `<div class="agendaEmpty"><p>This day is open. Add a task or pull one from your bucket below.</p></div>` : ""}
+    </div>
+    <div class="bucketWrap agendaBucket">
+      <div class="row"><h2>Unscheduled bucket</h2><span class="count">${queue.length}</span></div>
+      ${
+        queue.length
+          ? `<div class="agendaQueue">${queue
+              .map(
+                (t) => `<div class="queueCard">
+                  <span class="queueTitle">${esc(t.title)}</span>
+                  <div class="agendaActions">
+                    ${btn("quickPlace", "Schedule at 9 AM", "9 AM", "chipBtn", `${t.id}|09:00`)}
+                    ${btn("quickPlace", "Schedule at 2 PM", "2 PM", "chipBtn", `${t.id}|14:00`)}
+                    ${btn("quickPlace", "Schedule at 6 PM", "6 PM", "chipBtn", `${t.id}|18:00`)}
+                    ${btn("scheduleQuick", "Pick date and time", "Pick…", "chipBtn", t.id)}
+                  </div>
+                </div>`,
+              )
+              .join("")}</div>`
+          : "<p>Nothing waiting in the bucket.</p>"
+      }
+    </div>
+  </div>`;
+}
+
+function weekView() {
+  const queue = tasks("");
+  const mode = weekMode();
+  return `<section class="card weekShell">
+    ${weekToolbar()}
+    ${mode === "grid" ? weekTimeGrid(queue) : mode === "agenda" ? weekAgenda(queue) : weekCompact(queue)}
+  </section>`;
+}
+
+// Pointer drag-and-drop on Time Grid (mouse + touch) with optional 15m snapping
+function initTimeGrid() {
+  const scroll = $(".timegridScroll");
+  if (!scroll) return;
+  const startH = +scroll.dataset.startH;
+  const endH = +scroll.dataset.endH;
+  const hourPx = +scroll.dataset.hourPx;
+
+  let drag = null;
+  let ghost = null;
+
+  function calcTarget(clientX, clientY) {
+    const cols = [...document.querySelectorAll(".tgCol[data-tg-day]")];
+    const col = cols.find((c) => {
+      const r = c.getBoundingClientRect();
+      return clientX >= r.left && clientX <= r.right;
+    });
+    if (!col) return null;
+    const r = col.getBoundingClientRect();
+    const relY = Math.max(0, Math.min(r.height - 10, clientY - r.top));
+    const rawMins = startH * 60 + (relY / hourPx) * 60;
+    const step = snap15() ? 15 : 5;
+    const clamped = Math.max(
+      startH * 60,
+      Math.min((endH - 1) * 60 + 45, rawMins),
+    );
+    return {
+      day: col.dataset.tgDay,
+      time: snapMinutes(clamped, step),
+      col,
+      top: ((parseTimeMinutes(snapMinutes(clamped, step)) - startH * 60) / 60) * hourPx,
+    };
+  }
+
+  scroll.addEventListener("pointerdown", (e) => {
+    const block = e.target.closest(".gridTask[data-grid-task]");
+    if (!block || e.target.closest("button.tick, button.gridMoveBtn")) return;
+    const task = state.tasks.find((t) => t.id === block.dataset.gridTask);
+    if (!task) return;
+    drag = {
+      id: task.id,
+      task,
+      block,
+      startX: e.clientX,
+      startY: e.clientY,
+      active: false,
+      target: null,
+      pointerId: e.pointerId,
+    };
+  });
+
+  const onMove = (e) => {
+    if (!drag) return;
+    const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+    if (!drag.active && dist < 7) return;
+    if (!drag.active) {
+      drag.active = true;
+      drag.block.classList.add("dragging");
+      ghost = document.createElement("div");
+      ghost.className = "gridGhost";
+      ghost.setAttribute("aria-hidden", "true");
+    }
+    const target = calcTarget(e.clientX, e.clientY);
+    drag.target = target;
+    if (target) {
+      if (ghost.parentElement !== target.col) target.col.append(ghost);
+      ghost.style.top = target.top + "px";
+      ghost.style.height =
+        Math.max(44, ((drag.task.minutes || 30) / 60) * hourPx) + "px";
+      ghost.textContent = `${fmt(target.day, { weekday: "short", day: "numeric" })} · ${timeLabel(target.time)}`;
+    }
+  };
+
+  const onUp = () => {
+    if (!drag) return;
+    const cur = drag;
+    drag = null;
+    cur.block.classList.remove("dragging");
+    ghost?.remove();
+    ghost = null;
+    if (cur.active && cur.target) {
+      const moved =
+        cur.task.day !== cur.target.day || cur.task.time !== cur.target.time;
+      if (moved) {
+        pushUndo("Reschedule " + cur.task.title);
+        cur.task.day = cur.target.day;
+        cur.task.time = cur.target.time;
+        cur.task.sample = false;
+        // Suppress the trailing click on editTask after dragging
+        main.dataset.suppressClick = String(Date.now() + 260);
+        finish(
+          `Moved to ${fmt(cur.task.day, { weekday: "short", day: "numeric" })} · ${timeLabel(cur.task.time)}`,
+          { undo: true },
+        );
+      }
+    }
+  };
+
+  window.addEventListener("pointermove", onMove, { passive: true });
+  window.addEventListener("pointerup", onUp, { passive: true });
+  window.addEventListener("pointercancel", onUp, { passive: true });
+
+  // Clean up listeners when grid unmounts
+  const obs = new MutationObserver(() => {
+    if (!scroll.isConnected) {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      obs.disconnect();
+    }
+  });
+  obs.observe(main, { childList: true });
+}
+
+main.ondragstart = (e) => {
+  const t = e.target.closest("[data-task]");
+  if (t) e.dataTransfer.setData("text/plain", t.dataset.task);
+};
+main.ondragover = (e) => {
+  const drop = e.target.closest("[data-drop], .tgCol[data-tg-day]");
+  if (drop) e.preventDefault();
+};
+main.ondrop = (e) => {
+  const tgCol = e.target.closest(".tgCol[data-tg-day]");
+  const drop = e.target.closest("[data-drop]");
+  if (!tgCol && !drop) return;
+  e.preventDefault();
+  const task = state.tasks.find(
+    (t) => t.id === e.dataTransfer.getData("text/plain"),
+  );
+  if (!task) return;
+  pushUndo("Move " + task.title);
+  if (tgCol) {
+    const scroll = $(".timegridScroll");
+    const startH = +(scroll?.dataset.startH || 6);
+    const hourPx = +(scroll?.dataset.hourPx || 58);
+    const r = tgCol.getBoundingClientRect();
+    const rawMins = startH * 60 + (Math.max(0, e.clientY - r.top) / hourPx) * 60;
+    task.day = tgCol.dataset.tgDay;
+    task.time = snapMinutes(rawMins, snap15() ? 15 : 5);
+    task.sample = false;
+    finish(
+      `Scheduled · ${fmt(task.day, { weekday: "short", day: "numeric" })} ${timeLabel(task.time)}`,
+      { undo: true },
+    );
+    return;
+  }
+  task.day = drop.dataset.drop;
+  if (!task.day) task.time = "";
+  task.sample = false;
+  finish(task.day ? "Task moved" : "Moved to bucket", { undo: true });
+};
+
+function gardenView() {
+  return `<div class="row topbar"><p>Every seven check-ins earn a rest day for that habit. Rest days cover missed days automatically.</p>${btn("newHabit", "New habit", icon("plus") + "New habit", "primary")}</div><div class="grid">${state.habits
+    .map((h) => {
+      const s = streak(h.days, day);
+      const tended = h.days.includes(day);
+      return `<section class="card centered garden ${tended ? "isTended" : ""}"><div class="row"><h2>${esc(h.title)}</h2>${ic("habit", "Edit habit", "pencil", "circle", h.id)}</div>${habitEmblem(h.title, h.icon, tended)}<p>${s.count} in a row · ${s.bank} rest days · ${s.total} total</p><div class="minical">${Array.from(
+        { length: 7 },
+        (_, i) => {
+          const d = add(day, i - 6);
+          return btn(
+            "past",
+            fmt(d),
+            fmt(d, { weekday: "narrow" }) +
+              "<span>" +
+              (h.days.includes(d) ? icon("check") : date(d).getDate()) +
+              "</span>",
+            "mini " + (h.days.includes(d) ? "isdone" : ""),
+            h.id + "|" + d,
+          );
+        },
+      ).join(
+        "",
+      )}</div>${btn("log", "Toggle " + h.title, tended ? icon("check") + "Tended today" : "Tend this habit", tended ? "soft tendedBtn" : "soft", h.id)}</section>`;
+    })
+    .join("")}</div>`;
+}
+
+function journalView() {
+  const d = getDay();
+  const last14 = Array.from({ length: 14 }, (_, i) => {
+    const dt = add(day, i - 13);
+    const rec = state.days[dt] || {};
+    return { dt, mood: rec.mood, tags: rec.tags || [] };
+  });
+  const loggedMoods = last14.filter((x) => x.mood != null);
+  const avgMood = loggedMoods.length
+    ? moods[Math.round(loggedMoods.reduce((s, x) => s + x.mood, 0) / loggedMoods.length)]
+    : "No check-ins yet";
+  const tagCounts = new Map();
+  for (const x of last14) {
+    for (const t of x.tags) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+  }
+  const topTags = [...tagCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3);
+
+  const entries = Object.keys(state.days)
+    .sort()
+    .reverse()
+    .filter((dt) => state.days[dt].note || state.days[dt].mood != null)
+    .filter(
+      (dt) =>
+        journalMoodFilter === "all" ||
+        String(state.days[dt].mood) === journalMoodFilter,
+    );
+
+  return `<div class="grid">
+    <section class="card half moods">${heading("heart", "How was your day?")}${faces(d.mood)}${moodTagsHtml(d.tags)}${btn("note", "Edit note", icon("pen-line") + esc(d.note || "Write a little note…"), "noteline")}</section>
+    <section class="card half">${heading("moon", "Sleep this week")}<div class="chart">${Array.from(
+      { length: 7 },
+      (_, i) => {
+        const dt = add(monday(day), i),
+          v = state.days[dt]?.sleep;
+        return `<div><small>${v ?? "–"}</small><div style="height:${(v || 0) * 7 + 2}px"></div><small>${fmt(dt, { weekday: "short" })}</small></div>`;
+      },
+    ).join("")}</div></section>
+    <section class="card full moodTrackerCard">
+      <div class="row">
+        <div><h2>${icon("heart")}14-day mood tracker</h2><p>Average: <b>${esc(avgMood)}</b>${topTags.length ? " · Most felt: " + topTags.map(([t]) => esc(t)).join(", ") : ""}</p></div>
+        <span class="yearBadge">${loggedMoods.length} / 14 days</span>
+      </div>
+      <div class="moodTimeline">${last14
+        .map((x) =>
+          btn(
+            "goto",
+            `${fmt(x.dt)} · ${x.mood != null ? moods[x.mood] : "Unlogged"}`,
+            `<i class="mtDot ${x.mood != null ? "filled" : ""}" style="${x.mood != null ? `--mhue:${moodHues[x.mood]}` : ""}"></i><span>${date(x.dt).getDate()}</span>`,
+            "mtDay " + (x.dt === day ? "isCurrent" : ""),
+            x.dt,
+          ),
+        )
+        .join("")}</div>
+    </section>
+    <section class="card full">
+      <div class="row">
+        <h2>${icon("notebook")}Journal entries</h2>
+        <div class="moodFilterRow" role="tablist" aria-label="Filter journal by mood">
+          ${btn("journalFilter", "All moods", "All", "chipBtn " + (journalMoodFilter === "all" ? "active" : ""), "all")}
+          ${moods
+            .map((m, i) =>
+              btn(
+                "journalFilter",
+                "Filter " + m,
+                m,
+                "chipBtn " + (journalMoodFilter === String(i) ? "active" : ""),
+                String(i),
+              ),
+            )
+            .join("")}
+        </div>
+      </div>
+      ${
+        entries
+          .map((dt) => {
+            const rec = state.days[dt];
+            const tagPills = (rec.tags || [])
+              .map((t) => `<em class="entryTag">${esc(t)}</em>`)
+              .join("");
+            return btn(
+              "entry",
+              fmt(dt),
+              `<div class="entryMeta"><b>${fmt(dt, { day: "numeric", month: "short", year: "numeric" })} · ${moods[rec.mood] || "Note"}</b>${tagPills ? `<div class="entryTagWrap">${tagPills}</div>` : ""}</div><span>${esc(rec.note)}</span>`,
+              "history",
+              dt,
+            );
+          })
+          .join("") || "<p>No matching entries yet.</p>"
+      }
+    </section>
+  </div>`;
+}
+
+function bookStatus(b) {
+  if (b.total && b.page >= b.total) return "finished";
+  if (b.page > 0) return "reading";
+  return "queued";
+}
+
+function bookRow(b) {
+  const pct = b.total ? Math.round((b.page / b.total) * 100) : 0;
+  const stars = b.rating
+    ? `<span class="bookStars" aria-label="${b.rating} out of 5 stars">${"★".repeat(b.rating)}</span>`
+    : "";
+  return btn(
+    "book",
+    "Update " + b.title,
+    `<div class="bookCardRow"><span class="miniBook3d" style="${bookStyleVars(b)}" aria-hidden="true"><i></i></span><div class="bookCardMeta"><div class="bookCardHead"><b>${esc(b.title)}</b><span class="bookCardPct">${pct}%</span></div>${b.author || stars ? `<div class="bookSubLine">${b.author ? `<span class="bookAuthor">${esc(b.author)}</span>` : ""}${stars}</div>` : ""}<p>${b.page} of ${b.total} pages</p><progress max="${b.total}" value="${b.page}"></progress>${b.note ? `<small class="bookQuoteSnippet">“${esc(b.note)}”</small>` : ""}</div></div>`,
+    "book",
+    b.id,
+  );
+}
+
+function shelfView() {
+  const totalPages = state.books.reduce((s, b) => s + (b.page || 0), 0);
+  const finished = state.books.filter((b) => bookStatus(b) === "finished").length;
+  const reading = state.books.filter((b) => bookStatus(b) === "reading").length;
+  const shown =
+    shelfFilter === "all"
+      ? state.books
+      : state.books.filter((b) => bookStatus(b) === shelfFilter);
+
+  return `<section class="card shelfCard">
+  <div class="row shelfTopRow">
+    <div><h2>${icon("library-big")}Bookshelf</h2><p>${finished} finished · ${reading} reading · ${totalPages.toLocaleString("en-IN")} pages read</p></div>
+    <div class="inline">
+      <div class="modeSwitch" role="tablist" aria-label="Filter bookshelf">
+        ${[
+          ["all", "All"],
+          ["reading", "Reading"],
+          ["finished", "Finished"],
+          ["queued", "Queue"],
+        ]
+          .map(([k, lbl]) =>
+            btn(
+              "shelfFilter",
+              lbl,
+              lbl,
+              "modeBtn " + (shelfFilter === k ? "active" : ""),
+              k,
+              `role="tab" aria-selected="${shelfFilter === k}"`,
+            ),
+          )
+          .join("")}
+      </div>
+      ${btn("book", "Add a book", icon("plus") + "Add book", "primary")}
+    </div>
+  </div>
+  <div class="shelfStage">
+    <div class="shelf3d" role="list" aria-label="3D Bookshelf">${
+      shown
+        .map((b, i) => {
+          const thick = Math.max(42, Math.min(58, Math.round(34 + (b.total || 200) / 18)));
+          const tall = 178 + (strHash(b.id || b.title) % 24);
+          const pct = b.total ? Math.round((b.page / b.total) * 100) : 0;
+          return `<div class="bookSlot" role="listitem">${btn(
+            "book",
+            "Open " + b.title,
+            `<span class="book3d" style="${bookStyleVars(b)};--thick:${thick}px;--tall:${tall}px;--idx:${i}">
+              <span class="bookPagesTop"></span>
+              <span class="bookSpine">
+                <span class="spineBand top"></span>
+                <span class="spineText">${esc(b.title)}</span>
+                <span class="spineBand bot"></span>
+              </span>
+              <span class="bookCover3d">
+                <span class="coverFrame">
+                  <span class="coverCrest">✦</span>
+                  <span class="coverLabel">${esc(b.title)}</span>
+                  <span class="coverFoot">${pct}% · ${b.page}/${b.total}p</span>
+                </span>
+              </span>
+              <span class="bookPagesSide"></span>
+            </span>`,
+            "bookBtn3d",
+            b.id,
+          )}</div>`;
+        })
+        .join("") || `<p class="shelfEmpty">${shelfFilter === "all" ? "Put your first book on the shelf to see it in 3D." : "No books in this shelf tab yet."}</p>`
+    }</div>
+    <div class="shelfPlank" aria-hidden="true"></div>
+  </div>
+  <div class="grid shelfGrid">${shown.map((b) => '<div class="item bookItem">' + bookRow(b) + "</div>").join("")}</div></section>`;
+}
+
+function monthly() {
+  return state.expenses
+    .filter((e) => e.day.slice(0, 7) === day.slice(0, 7))
+    .sort((a, b) => b.day.localeCompare(a.day));
+}
+
+function balance() {
+  const total = monthly()
+    .filter((e) => e.currency === "INR")
+    .reduce((a, e) => a + e.amount, 0);
+  const usd = monthly()
+    .filter((e) => e.currency === "USD")
+    .reduce((a, e) => a + e.amount, 0);
+  return btn(
+    "budget",
+    "Set monthly budget",
+    `<strong>${money(state.budget ? state.budget - total : total)}</strong><p>${state.budget ? "left from " + money(state.budget) : "spent · Set a budget"} in ${fmt(day, { month: "long" })}</p>${usd ? "<small>" + money(usd, "USD") + " separate USD spending</small>" : ""}`,
+    "book",
+  );
+}
+
+function moneyView() {
+  return `<section class="card">${heading("wallet", "Monthly budget", btn("expense", "Log expense", icon("plus") + "Log expense", "soft"))}${balance()}${
+    monthly()
+      .map((e) =>
+        btn(
+          "expense",
+          "Edit expense",
+          fmt(e.day) +
+            " · " +
+            esc(e.title) +
+            "<b>" +
+            money(e.amount, e.currency) +
+            "</b>",
+          "history",
+          e.id,
+        ),
+      )
+      .join("") || "<p>No expenses logged this month.</p>"
+  }</section>`;
+}
+
+const GOAL_CATEGORIES = [
+  ["Growth", "sprout", "#9edab8"],
+  ["Health & Body", "dumbbell", "#ff9887"],
+  ["Mind", "wind", "#83ceff"],
+  ["Work & Study", "graduation-cap", "#bfacff"],
+  ["Creative", "music-2", "#ff9ac8"],
+  ["Finance", "hand-coins", "#fdca78"],
+];
+function goalCategoryMeta(name) {
+  return GOAL_CATEGORIES.find(([n]) => n === name) || GOAL_CATEGORIES[0];
+}
+function goalMilestones(g) {
+  if (Array.isArray(g.milestones) && g.milestones.length) return g.milestones;
+  if (g.step?.trim()) return [{ text: g.step.trim(), done: Boolean(g.done) }];
+  return [];
+}
+function goalProgress(g) {
+  const ms = goalMilestones(g);
+  if (!ms.length) return { done: 0, total: 0, pct: 0 };
+  const done = ms.filter((m) => m.done).length;
+  return { done, total: ms.length, pct: Math.round((done / ms.length) * 100) };
+}
+function visionMode() {
+  return ["goals", "collage", "board"].includes(state.visionMode)
+    ? state.visionMode
+    : "collage";
+}
+
+function visionView() {
+  const vMode = visionMode();
+  const activeGoals = state.goals.length;
+  const doneGoals = state.goals.filter((g) => {
+    const p = goalProgress(g);
+    return p.total > 0 && p.done === p.total;
+  }).length;
+  const yearLabel = date(day).getFullYear();
+
+  const headerBar = `<div class="row topbar visionTop">
+    <div>
+      <h2>Where you’re headed</h2>
+      <p>${activeGoals} ${activeGoals === 1 ? "vision" : "visions"} · ${doneGoals} complete</p>
+    </div>
+    <div class="inline">
+      <div class="modeSwitch" role="tablist" aria-label="Vision layout">
+        ${btn("visionMode", "Vision board collage", "Vision board", "modeBtn " + (vMode === "collage" ? "active" : ""), "collage", `role="tab" aria-selected="${vMode === "collage"}"`)}
+        ${btn("visionMode", "Goals list", "Goals", "modeBtn " + (vMode === "goals" ? "active" : ""), "goals", `role="tab" aria-selected="${vMode === "goals"}"`)}
+        ${btn("visionMode", "Year board", yearLabel + " board", "modeBtn " + (vMode === "board" ? "active" : ""), "board", `role="tab" aria-selected="${vMode === "board"}"`)}
+      </div>
+      ${btn("goal", "Pin a vision or goal", icon("plus") + "Pin vision", "primary")}
+    </div>
+  </div>`;
+
+  if (vMode === "collage") {
+    return `${headerBar}
+    ${
+      state.goals.length
+        ? `<div class="visionMasonry">${state.goals
+            .map((g) => {
+              const [catName, catIc, catHue] = goalCategoryMeta(g.category);
+              const pr = goalProgress(g);
+              return `<article class="card visionTile ${g.photo ? "hasPhoto" : ""}" style="--ghue:${catHue}">
+                ${g.photo ? `<div class="visionImgWrap"><img class="pin" alt="" src="${esc(g.photo)}"><span class="visionImgBadge">${icon(catIc)}${esc(catName)}</span></div>` : `<div class="visionTileHead"><span class="goalCat">${icon(catIc)}${esc(catName)}</span>${g.year ? `<span class="visionYear">${esc(g.year)}</span>` : ""}</div>`}
+                <div class="visionTileBody">
+                  <div class="row"><h3>${esc(g.title)}</h3>${ic("goal", "Edit " + g.title, "pencil", "circle", g.id)}</div>
+                  ${g.why ? `<blockquote class="visionQuote">“${esc(g.why)}”</blockquote>` : ""}
+                  ${pr.total ? `<div class="visionProgRow"><div class="goalTrack"><i style="width:${pr.pct}%"></i></div><span>${pr.pct}%</span></div>` : ""}
+                </div>
+              </article>`;
+            })
+            .join("")}</div>`
+        : `<section class="card full visionEmpty"><h2>Create your vision board</h2><p>Pin photos, affirmations, and meaningful goals for ${yearLabel}. Your board stays private and offline on your device.</p>${btn("goal", "Pin your first vision", icon("image-plus") + "Pin your first vision", "primary")}</section>`
+    }`;
+  }
+
+  if (vMode === "board") {
+    const groups = GOAL_CATEGORIES.map(([cat, icName, hue]) => ({
+      cat,
+      icName,
+      hue,
+      items: state.goals.filter((g) => (g.category || "Growth") === cat),
+    })).filter((grp) => grp.items.length);
+
+    return `${headerBar}
+    <section class="card yearBoardHero">
+      <div class="ybHead">
+        <span class="ybKicker">The year ahead</span>
+        <strong class="ybYear">${yearLabel}</strong>
+        <p>${activeGoals} ${activeGoals === 1 ? "goal" : "goals"}, ${doneGoals} done. One small step at a time.</p>
+      </div>
+      ${
+        groups.length
+          ? `<div class="ybGroups">${groups
+              .map(
+                (grp) => `<div class="ybGroup" style="--ghue:${grp.hue}">
+                  <h3>${icon(grp.icName)}<span>${esc(grp.cat)}</span></h3>
+                  <div class="ybCards">${grp.items
+                    .map((g) => {
+                      const pr = goalProgress(g);
+                      return `<button type="button" class="ybGoalCard" data-do="goal" data-id="${esc(g.id)}">
+                        <div class="ybCardTop"><strong>${esc(g.title)}</strong><span>${pr.pct}%</span></div>
+                        ${g.why ? `<small>“${esc(g.why)}”</small>` : ""}
+                        <div class="goalTrack"><i style="width:${pr.pct}%"></i></div>
+                      </button>`;
+                    })
+                    .join("")}</div>
+                </div>`,
+              )
+              .join("")}</div>`
+          : `<div class="agendaEmpty"><p>Add your first goal to populate your ${yearLabel} board.</p></div>`
+      }
+    </section>`;
+  }
+
+  return `${headerBar}<div class="grid goalGrid">${
+    state.goals
+      .map((g) => {
+        const [catName, catIc, catHue] = goalCategoryMeta(g.category);
+        const ms = goalMilestones(g);
+        const pr = goalProgress(g);
+        return `<section class="card goalCard" style="--ghue:${catHue}">
+          ${g.photo ? `<img class="pin" alt="" src="${esc(g.photo)}">` : ""}
+          <div class="row goalMetaRow">
+            <span class="goalCat">${icon(catIc)}${esc(catName)}${g.year ? " · " + esc(g.year) : ""}</span>
+            <div class="inline">
+              ${pr.total ? `<span class="goalPct">${pr.pct}%</span>` : ""}
+              ${ic("goal", "Edit goal", "pencil", "circle", g.id)}
+            </div>
+          </div>
+          <h2>${esc(g.title)}</h2>
+          ${g.why ? `<p class="goalWhy">“${esc(g.why)}”</p>` : ""}
+          ${pr.total ? `<div class="goalTrack"><i style="width:${pr.pct}%"></i></div>` : ""}
+          ${
+            ms.length
+              ? `<div class="milestoneList">${ms
+                  .map(
+                    (m, idx) =>
+                      `<button type="button" class="milestoneRow ${m.done ? "done" : ""}" data-do="toggleMilestone" data-id="${esc(g.id)}|${idx}" aria-pressed="${Boolean(m.done)}"><span class="mBox">${m.done ? icon("check") : ""}</span><span>${esc(m.text)}</span></button>`,
+                  )
+                  .join("")}</div>`
+              : ""
+          }
+        </section>`;
+      })
+      .join("") ||
+    '<section class="card full"><h2>What would you like to make happen?</h2><p>Pick one meaningful goal, say why it matters, and break it into small checkable milestones.</p></section>'
+  }</div>`;
+}
+
+function resetView() {
+  const id = monday(day),
+    r = state.reset[id] || {};
+  return `<section class="card">${heading("rotate-ccw", "Week of " + fmt(id))}<form id="resetForm">${["What went well?", "What can wait?", "What’s next?"].map((q, i) => `<label>${q}<textarea name="q${i}" maxlength="1400">${esc(r["q" + i])}</textarea></label>`).join("")}${submit("Save reflection")}</form></section>`;
+}
+
+function forecastMetrics(mins, pgs) {
+  const hours = (mins * 365) / 60;
+  const totalPages = pgs * 365;
+  const books = totalPages / 250;
+  const fullDays = hours / 24;
+  const craftNote =
+    mins === 0
+      ? "Slide to imagine a daily rhythm"
+      : hours >= 500
+        ? `≈ ${fullDays.toFixed(1)} full days · Mastery pace`
+        : hours >= 180
+          ? `≈ ${fullDays.toFixed(1)} full days · Deep fluency`
+          : `≈ ${fullDays.toFixed(1)} full days of steady craft`;
+  const readNote =
+    pgs === 0
+      ? "Even 5 pages a day builds a library"
+      : `≈ ${books >= 10 ? Math.round(books) : books.toFixed(1)} books a year (at 250 pages each)`;
+  return { hours, totalPages, books, craftNote, readNote };
+}
+
+function miniStackHtml(books) {
+  const rounded = Math.round(books);
+  const shown = Math.max(0, Math.min(12, rounded));
+  if (!shown) return `<span class="stackEmpty">Slide to fill your yearly shelf</span>`;
+  const extra = rounded > 12 ? `<span class="miniShelfMore">+${rounded - 12} more</span>` : "";
+  const items = Array.from({ length: shown }, (_, i) => {
+    const p = BOOK_PALETTES[(i * 3 + 1) % BOOK_PALETTES.length];
+    const h = 44 + ((i * 11) % 20);
+    const w = 13 + (i % 3) * 2;
+    return `<span class="miniStandBook" style="--sb1:${p.bg1};--sb2:${p.bg2};--sfoil:${p.foil};--sh:${h}px;--sw:${w}px;--si:${i}"><i></i></span>`;
+  }).join("");
+  return `<div class="miniShelfRow">${items}</div><div class="miniShelfLedge"></div>${extra}`;
+}
+
+function horizonBarsHtml(mins, pgs) {
+  const maxH = Math.max(60, (180 * 365) / 60);
+  const maxP = Math.max(5000, 100 * 365);
+  return Array.from({ length: 12 }, (_, idx) => {
+    const m = idx + 1;
+    const hVal = ((mins * 365) / 60) * (m / 12);
+    const pVal = pgs * 365 * (m / 12);
+    const hPct = Math.min(100, Math.max(mins ? 6 : 0, (hVal / maxH) * 100));
+    const pPct = Math.min(100, Math.max(pgs ? 6 : 0, (pVal / maxP) * 100));
+    return `<div class="hMonth" title="Month ${m}: ${hVal.toFixed(0)} hrs · ${Math.round(pVal).toLocaleString("en-IN")} pages">
+      <div class="hPair"><i class="hBar craft" style="height:${hPct.toFixed(1)}%"></i><i class="hBar read" style="height:${pPct.toFixed(1)}%"></i></div>
+      <span>M${m}</span>
+    </div>`;
+  }).join("");
+}
+
+function craftArchDot(minPct) {
+  // Wide 180-degree sunrise arch: center (120, 114), radius 92, from 180deg (left) to 0deg (right)
+  const angle = Math.PI * (1 - minPct / 100);
+  return {
+    cx: (120 + 92 * Math.cos(angle)).toFixed(2),
+    cy: (114 - 92 * Math.sin(angle)).toFixed(2),
+  };
+}
+
+function updateForecastUI(mins, pgs) {
+  const f = forecastMetrics(mins, pgs);
+  const minPct = (mins / 180) * 100;
+  const pgPct = (pgs / 100) * 100;
+  const minEl = $("#minutes");
+  const pgEl = $("#pages");
+  if (minEl) minEl.style.setProperty("--pct", minPct.toFixed(1) + "%");
+  if (pgEl) pgEl.style.setProperty("--pct", pgPct.toFixed(1) + "%");
+  const minOut = $("#minutesOut");
+  if (minOut) minOut.textContent = mins + " min / day";
+  const pgOut = $("#pagesOut");
+  if (pgOut) pgOut.textContent = pgs + " pages / day";
+  const mTot = $("#musicTotal");
+  if (mTot)
+    mTot.textContent = f.hours.toLocaleString("en-IN", {
+      maximumFractionDigits: 1,
+    });
+  const mSub = $("#musicMilestone");
+  if (mSub) mSub.textContent = f.craftNote;
+  const pTot = $("#pageTotal");
+  if (pTot) pTot.textContent = f.totalPages.toLocaleString("en-IN") + " pages";
+  const pSub = $("#pageMilestone");
+  if (pSub) pSub.textContent = f.readNote;
+
+  // Wide 180-degree sunrise arch gauge update
+  const gaugeArc = $("#craftArc");
+  if (gaugeArc)
+    gaugeArc.setAttribute("stroke-dashoffset", String((100 - minPct).toFixed(2)));
+  const gaugeDot = $("#craftDot");
+  if (gaugeDot) {
+    const { cx, cy } = craftArchDot(minPct);
+    gaugeDot.setAttribute("cx", cx);
+    gaugeDot.setAttribute("cy", cy);
+  }
+
+  // Animated mini standing bookshelf
+  const stack = $("#yearBookStack");
+  if (stack) stack.innerHTML = miniStackHtml(f.books);
+
+  // 12-month compounding chart
+  const chart = $("#horizonBars");
+  if (chart) chart.innerHTML = horizonBarsHtml(mins, pgs);
+
+  // Combined headline summary
+  const combo = $("#horizonSummary");
+  if (combo) {
+    const bLabel =
+      f.books >= 10 ? Math.round(f.books) : Number(f.books.toFixed(1));
+    combo.textContent = `${f.hours.toLocaleString("en-IN", { maximumFractionDigits: 1 })} hours of craft & ≈ ${bLabel} books in 365 days`;
+  }
+
+  document.querySelectorAll('[data-do="presetMin"]').forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.id) === mins);
+  });
+  document.querySelectorAll('[data-do="presetPage"]').forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.id) === pgs);
+  });
+}
+
+function projectView() {
+  const mins = state.forecast?.minutes ?? 30;
+  const pgs = state.forecast?.pages ?? 15;
+  const f = forecastMetrics(mins, pgs);
+  const minPct = (mins / 180) * 100;
+  const pgPct = (pgs / 100) * 100;
+  const { cx: dotX, cy: dotY } = craftArchDot(minPct);
+  const bLabel =
+    f.books >= 10 ? Math.round(f.books) : Number(f.books.toFixed(1));
+
+  return `<div class="yearStudio">
+    <section class="card yearCard craftCard">
+      <div class="row">
+        <div><h2>Daily craft</h2><p>Music, art, or focused skill</p></div>
+        <span class="yearBadge" id="minutesOut">${mins} min / day</span>
+      </div>
+      <div class="orbitWrap">
+        <svg class="orbitGauge" viewBox="0 0 240 132" aria-hidden="true">
+          <defs>
+            <linearGradient id="craftGrad" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" style="stop-color:var(--yg-1)"/>
+              <stop offset="52%" style="stop-color:var(--yg-2)"/>
+              <stop offset="100%" style="stop-color:var(--yg-3)"/>
+            </linearGradient>
+          </defs>
+          <path d="M28 114 A92 92 0 0 1 212 114" fill="none" stroke="currentColor" stroke-opacity="0.16" stroke-width="10" stroke-linecap="round"/>
+          <path id="craftArc" d="M28 114 A92 92 0 0 1 212 114" fill="none" stroke="url(#craftGrad)" stroke-width="10" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="${(100 - minPct).toFixed(2)}"/>
+          <circle id="craftDot" cx="${dotX}" cy="${dotY}" r="6.5" fill="#fffdf5" stroke="var(--yg-2)" stroke-width="2.5"/>
+        </svg>
+        <div class="orbitReadout">
+          <strong id="musicTotal">${f.hours.toLocaleString("en-IN", { maximumFractionDigits: 1 })}</strong>
+          <small>hours in one year</small>
+        </div>
+      </div>
+      <p class="yearMilestone" id="musicMilestone">${esc(f.craftNote)}</p>
+      <label class="sliderLabel">
+        <span class="visually-hidden">Minutes of practice a day</span>
+        <input id="minutes" class="glassRange craftRange" type="range" value="${mins}" min="0" max="180" step="5" style="--pct:${minPct.toFixed(1)}%">
+      </label>
+      <div class="presetRow" role="group" aria-label="Quick daily practice presets">
+        ${[15, 30, 45, 60, 90]
+          .map((n) =>
+            btn(
+              "presetMin",
+              n + " minutes a day",
+              n + "m",
+              "chipBtn " + (mins === n ? "active" : ""),
+              n,
+            ),
+          )
+          .join("")}
+      </div>
+    </section>
+
+    <section class="card yearCard readCard">
+      <div class="row">
+        <div><h2>Daily reading</h2><p>Pages compounded over 365 days</p></div>
+        <span class="yearBadge" id="pagesOut">${pgs} pages / day</span>
+      </div>
+      <div class="stackShowcase">
+        <div class="yearBookShelf" id="yearBookStack" aria-hidden="true">${miniStackHtml(f.books)}</div>
+        <div class="stackReadout">
+          <strong id="pageTotal">${f.totalPages.toLocaleString("en-IN")} pages</strong>
+          <p class="yearMilestone" id="pageMilestone">${esc(f.readNote)}</p>
+        </div>
+      </div>
+      <label class="sliderLabel">
+        <span class="visually-hidden">Pages read a day</span>
+        <input id="pages" class="glassRange readRange" type="range" value="${pgs}" min="0" max="100" step="1" style="--pct:${pgPct.toFixed(1)}%">
+      </label>
+      <div class="presetRow" role="group" aria-label="Quick daily reading presets">
+        ${[10, 15, 25, 40, 60]
+          .map((n) =>
+            btn(
+              "presetPage",
+              n + " pages a day",
+              n + "p",
+              "chipBtn " + (pgs === n ? "active" : ""),
+              n,
+            ),
+          )
+          .join("")}
+      </div>
+    </section>
+
+    <section class="card yearHorizon">
+      <div class="row">
+        <div>
+          <h2>12-month compounding horizon</h2>
+          <p id="horizonSummary">${f.hours.toLocaleString("en-IN", { maximumFractionDigits: 1 })} hours of craft & ≈ ${bLabel} books in 365 days</p>
+        </div>
+        <div class="horizonLegend" aria-hidden="true">
+          <span><i class="lgDot craft"></i>Craft hours</span>
+          <span><i class="lgDot read"></i>Reading pages</span>
+        </div>
+      </div>
+      <div class="horizonBars" id="horizonBars">${horizonBarsHtml(mins, pgs)}</div>
+    </section>
+  </div>`;
+}
+
+main.addEventListener("change", (e) => {
+  if (e.target.matches("[data-pomo-task]")) {
+    pomo.taskId = e.target.value;
+  }
+});
+
+main.addEventListener("input", (e) => {
+  if (e.target.id === "minutes" || e.target.id === "pages") {
+    const mins = +$("#minutes").value;
+    const pgs = +$("#pages").value;
+    state.forecast = { minutes: mins, pages: pgs };
+    updateForecastUI(mins, pgs);
+    save();
+  }
+});
+
+main.addEventListener("submit", (e) => {
+  if (e.target.id === "resetForm") {
+    e.preventDefault();
+    pushUndo("Weekly reflection");
+    state.reset[monday(day)] = Object.fromEntries(new FormData(e.target));
+    finish("Reflection saved", { undo: true });
+  }
+});
+
+function capture(e) {
+  e.preventDefault();
+  const raw = draft.trim();
+  if (!raw) return editTask();
+  const analysis = analyzeCapture(raw, day);
+  const chosen =
+    analysis.candidates[captureChoice]?.item || interpret(raw, day);
+  draft = "";
+  captureChoice = 0;
+  const input = $("#capture input");
+  if (input) input.value = "";
+  if (chosen.kind === "expense") return editExpense({ ...chosen });
+  if (chosen.kind === "water") {
+    pushUndo("Water capture");
+    const before = getDay().water || 0;
+    const after = (getDay().water = Math.min(99, before + chosen.n));
+    modal.close();
+    if (!patchWaterInPlace(before, after)) {
+      render();
+      save();
+    }
+    notify(`Water logged · +${chosen.n}`, { undo: true });
+    return;
+  }
+  if (chosen.kind === "read") {
+    const books = state.books.filter((b) => b.page < b.total);
+    if (books.length === 1) {
+      pushUndo("Reading log");
+      const b = books[0];
+      b.page = Math.min(b.total, b.page + chosen.n);
+      return finish(b.title + " · page " + b.page, { undo: true });
+    }
+    if (books.length === 0) return editBook({ page: chosen.n });
+    bookIncrement = chosen.n;
+    return open("Which book?", books.map(bookRow).join(""));
+  }
+  pushUndo("Add task");
+  state.tasks.push({ ...chosen, id: uid(), minutes: 30, done: false });
+  finish(
+    "Task added · " +
+      fmt(chosen.day) +
+      (chosen.time ? " " + timeLabel(chosen.time) : ""),
+    { undo: true },
+  );
+}
+
+function put(col, item, data) {
+  pushUndo(item.id ? "Update entry" : "Add entry");
+  if (item.id) Object.assign(item, data, { sample: false });
+  else if (col === "habits") state.habits.unshift({ id: uid(), ...data });
+  else state[col].push({ id: uid(), ...data });
+  finish("Saved", { undo: true });
+}
+
+function editTask(t = { day }) {
+  const curPrio = t.priority || "";
+  open(
+    t.id ? "Edit task" : "New task",
+    field("Task", "title", t.title) +
+      `<div class="prioField"><span class="fileFieldLabel">Priority</span><div class="prioPicker" role="radiogroup" aria-label="Task priority">${[
+        ["", "Normal"],
+        ["low", "Low"],
+        ["medium", "Medium"],
+        ["high", "High"],
+      ]
+        .map(
+          ([val, lbl]) =>
+            `<label class="prioOpt ${val ? "is-" + val : ""}"><input type="radio" name="priority" value="${val}" ${curPrio === val ? "checked" : ""}><span>${lbl}</span></label>`,
+        )
+        .join("")}</div></div>` +
+      field("Date · clear to leave unscheduled", "day", t.day, "date", "") +
+      '<div class="pair">' +
+      field("Start time", "time", t.time, "time", "") +
+      field(
+        "Minutes",
+        "minutes",
+        t.minutes ?? 30,
+        "number",
+        'min="1" max="1440" required',
+      ) +
+      "</div>" +
+      submit("Save task", t.id ? "deleteTasks" : "", t.id),
+    (v) =>
+      put("tasks", t, {
+        ...v,
+        priority: v.priority || "",
+        minutes: +v.minutes,
+        done: t.done || false,
+      }),
+  );
+}
+
+function quickScheduleModal(task) {
+  if (!task) return;
+  const startMon = monday(day);
+  const weekDays = Array.from({ length: 7 }, (_, i) => add(startMon, i));
+  open(
+    "Schedule task",
+    `<p class="schedTitle">${esc(task.title)}</p>
+    <div class="schedDays">${weekDays
+      .map((d) =>
+        btn(
+          "applyQuickDay",
+          fmt(d, { weekday: "long", day: "numeric" }),
+          `<b>${fmt(d, { weekday: "short" })}</b><small>${date(d).getDate()}</small>`,
+          "schedDay " + (task.day === d ? "selected" : ""),
+          `${task.id}|${d}`,
+        ),
+      )
+      .join("")}</div>
+    <div class="schedTimes">${[
+      ["08:00", "8:00 AM"],
+      ["10:00", "10:00 AM"],
+      ["13:00", "1:00 PM"],
+      ["15:00", "3:00 PM"],
+      ["18:00", "6:00 PM"],
+      ["20:00", "8:00 PM"],
+      ["", "Anytime"],
+    ]
+      .map(([tm, lb]) =>
+        btn(
+          "applyQuickTime",
+          "Set time " + lb,
+          lb,
+          "soft " + (task.time === tm ? "pressed" : ""),
+          `${task.id}|${tm}`,
+        ),
+      )
+      .join("")}</div>
+    <div class="actions">${btn("unscheduleTask", "Move to unscheduled bucket", "Unschedule", "soft", task.id)}${btn("editTask", "Edit full details", "Custom time…", "primary", task.id)}</div>`,
+  );
+}
+
+function editHabit(h = {}) {
+  const curIcon = h.icon || "auto";
+  open(
+    h.id ? "Edit habit" : "New habit",
+    `<div class="emblemPreviewWrap" id="habitEmblemPreview">${habitEmblem(h.title || "New habit", curIcon, true)}<span class="emblemTag" id="habitEmblemTag">${esc(habitMeta(h.title || "New habit", curIcon).tag)} emblem</span></div>` +
+      field("Habit name", "title", h.title, "text", 'required maxlength="36" id="habitTitleInput"') +
+      `<div class="iconPickerLabel">Emblem style</div><div class="iconPicker" role="radiogroup" aria-label="Habit emblem">` +
+      PICKABLE_ICONS.map(
+        ([val, lbl, icName]) =>
+          `<label class="iconOpt"><input type="radio" name="icon" value="${val}" ${curIcon === val ? "checked" : ""}><span>${icon(icName)}<small>${lbl}</small></span></label>`,
+      ).join("") +
+      `</div>` +
+      submit("Save habit", h.id ? "deleteHabits" : "", h.id),
+    (v) =>
+      put("habits", h, {
+        title: v.title,
+        icon: v.icon === "auto" ? "" : v.icon,
+        flower: h.flower ?? (Math.abs(strHash(v.title)) % 3),
+        days: h.days || [],
+      }),
+  );
+  const updatePreview = () => {
+    const titleVal = $("#habitTitleInput")?.value || "New habit";
+    const chosen = $('dialog input[name="icon"]:checked')?.value || "auto";
+    const wrap = $("#habitEmblemPreview");
+    if (wrap) {
+      wrap.innerHTML =
+        habitEmblem(titleVal, chosen, true) +
+        `<span class="emblemTag" id="habitEmblemTag">${esc(habitMeta(titleVal, chosen).tag)} emblem</span>`;
+      draw();
+    }
+  };
+  $("#habitTitleInput")?.addEventListener("input", updatePreview);
+  modal.querySelectorAll('input[name="icon"]').forEach((r) =>
+    r.addEventListener("change", updatePreview),
+  );
+}
+
+function editBook(b = {}) {
+  const p = Math.min(b.total || Infinity, (b.page || 0) + bookIncrement);
+  bookIncrement = 0;
+  const pct = b.total ? Math.round((p / b.total) * 100) : 0;
+  const usedColors = new Set(
+    state.books.map((x) => (Number.isInteger(x.color) ? x.color : -1)),
+  );
+  const availColors = BOOK_PALETTES.map((_, i) => i).filter(
+    (i) => !usedColors.has(i),
+  );
+  const pool = availColors.length
+    ? availColors
+    : BOOK_PALETTES.map((_, i) => i);
+  const chosenColor = Number.isInteger(b.color)
+    ? b.color
+    : pool[Math.floor(Math.random() * pool.length)];
+  const previewBook = { ...b, color: chosenColor };
+  open(
+    b.id ? "Reading progress" : "New book",
+    `<input type="hidden" name="color" id="bookColorInput" value="${chosenColor}">` +
+      (b.id
+        ? `<div class="flipbookStage"><div class="flipbook" id="modalBook3d" style="${bookStyleVars(previewBook)}"><div class="bookPages"><span class="bookPct">${pct}%</span><strong class="bookCount">${p} / ${b.total} pages</strong><div class="bookBar"><i style="width:${pct}%"></i></div></div><div class="bookLeaf" id="bookLeaf" aria-hidden="true"></div><div class="cover"><div class="coverFront"><span class="coverSpine"></span><span class="coverFrameInner"><span class="coverEmblemTop">✦</span><span class="coverTitle">${esc(b.title)}</span></span></div><div class="coverBack"><span class="coverEmblem">✦</span></div></div></div></div><div class="pagecontrols">${[
+            5, 10, 25,
+          ]
+            .map((n) => btn("pages", "Read " + n + " pages", "+ " + n, "soft", n))
+            .join("")}${ic("shuffleBookColor", "Shuffle cover color", "palette", "circle tinted")}</div>`
+        : "") +
+      field("Title", "title", b.title) +
+      field("Author · optional", "author", b.author || "", "text", 'maxlength="80" placeholder="Author name"') +
+      '<div class="pair">' +
+      field("Current page", "page", p, "number", 'required min="0"') +
+      field("Total pages", "total", b.total, "number", 'required min="1"') +
+      "</div>" +
+      `<div class="ratingField"><span class="fileFieldLabel">Rating · optional</span><div class="starPicker" role="radiogroup" aria-label="Book rating">${[0, 1, 2, 3, 4, 5]
+        .map(
+          (r) =>
+            `<label class="starOpt"><input type="radio" name="rating" value="${r}" ${(b.rating || 0) === r ? "checked" : ""}><span>${r === 0 ? "None" : "★".repeat(r)}</span></label>`,
+        )
+        .join("")}</div></div>` +
+      `<label>Favorite quote or note · optional<textarea name="note" class="bookNoteArea" maxlength="320" placeholder="A line worth remembering…">${esc(b.note || "")}</textarea></label>` +
+      submit("Save book", b.id ? "deleteBooks" : "", b.id),
+    (v) => {
+      if (+v.total < +v.page) return notify("Current page exceeds total pages");
+      put("books", b, {
+        title: v.title,
+        author: String(v.author || "").trim(),
+        page: +v.page,
+        total: +v.total,
+        rating: Math.max(0, Math.min(5, Number(v.rating) || 0)),
+        note: String(v.note || "").trim(),
+        color: Number.isFinite(+v.color) ? +v.color : chosenColor,
+      });
+    },
+  );
+}
+
+function editExpense(t = {}) {
+  open(
+    t.id ? "Edit expense" : "Log an expense",
+    field("What was it for?", "title", t.title) +
+      field(
+        "Amount (" + (t.currency || "INR") + ")",
+        "amount",
+        t.amount,
+        "number",
+        'required min=".01" step=".01"',
+      ) +
+      field("Date", "day", t.day || day, "date") +
+      submit("Save expense", t.id ? "deleteExpenses" : "", t.id),
+    (v) =>
+      put("expenses", t, {
+        ...v,
+        currency: t.currency || "INR",
+        amount: +v.amount,
+      }),
+  );
+}
+
+function editGoal(g = {}) {
+  const existingMs = goalMilestones(g);
+  const msText = existingMs.map((m) => m.text).join("\n");
+  const curCat = g.category || "Growth";
+  const curYear = g.year || String(date(day).getFullYear());
+  open(
+    g.id ? "Edit goal" : "New goal",
+    field("Goal", "title", g.title, "text", 'required maxlength="120" placeholder="e.g. Learn to surf"') +
+      field("Why it matters · optional", "why", g.why || "", "text", 'maxlength="160" placeholder="I say it every summer"') +
+      `<div class="pair">
+        <label>Life area<select name="category" class="glassSelect">${GOAL_CATEGORIES.map(
+          ([cat]) =>
+            `<option value="${esc(cat)}" ${cat === curCat ? "selected" : ""}>${esc(cat)}</option>`,
+        ).join("")}</select></label>
+        ${field("Target year", "year", curYear, "number", 'min="2024" max="2040"')}
+      </div>` +
+      `<label>Milestones · one small step per line<textarea name="milestones" class="msTextarea" maxlength="1000" placeholder="Book first lesson&#10;Practice 3 times&#10;Stand up on a wave">${esc(msText)}</textarea></label>` +
+      `<div class="fileField">
+        <span class="fileFieldLabel">Photo · optional, up to 3 MB</span>
+        <label class="filePicker" for="goalPhotoInput">
+          <input id="goalPhotoInput" class="visually-hidden" name="photo" type="file" accept="image/png,image/jpeg,image/webp">
+          <span class="filePickBtn">${icon("image-plus")}<span id="goalPhotoBtnText">${g.photo ? "Change photo" : "Choose photo"}</span></span>
+          <span class="filePickName" id="goalPhotoName">${g.photo ? "Current photo attached" : "JPG, PNG or WebP"}</span>
+        </label>
+        <div class="fileThumbWrap" id="goalPhotoPreview" ${g.photo ? "" : "hidden"}>${g.photo ? `<img src="${esc(g.photo)}" alt="">` : ""}</div>
+      </div>` +
+      submit(g.id ? "Save goal" : "Create goal", g.id ? "deleteGoals" : "", g.id),
+    (v) => {
+      const doneMap = new Map(existingMs.map((m) => [m.text, Boolean(m.done)]));
+      const lines = String(v.milestones || "")
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const milestones = lines.map((text) => ({
+        text,
+        done: doneMap.get(text) || false,
+      }));
+      const payload = {
+        title: v.title,
+        why: String(v.why || "").trim(),
+        category: v.category || "Growth",
+        year: String(v.year || "").trim(),
+        step: milestones[0]?.text || "",
+        milestones,
+        photo: g.photo || "",
+      };
+      if (!v.photo?.size) return put("goals", g, payload);
+      if (
+        v.photo.size > 3000000 ||
+        !["image/png", "image/jpeg", "image/webp"].includes(v.photo.type)
+      )
+        return notify("Choose a JPG, PNG or WebP under 3 MB");
+      const r = new FileReader();
+      r.onload = () => put("goals", g, { ...payload, photo: r.result });
+      r.readAsDataURL(v.photo);
+    },
+  );
+  const inp = $("#goalPhotoInput");
+  if (inp) {
+    inp.onchange = () => {
+      const f = inp.files?.[0];
+      const nameEl = $("#goalPhotoName");
+      const btnText = $("#goalPhotoBtnText");
+      const prev = $("#goalPhotoPreview");
+      if (!f) return;
+      if (nameEl) nameEl.textContent = f.name;
+      if (btnText) btnText.textContent = "Change photo";
+      if (prev && f.type.startsWith("image/")) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          prev.hidden = false;
+          prev.innerHTML = `<img src="${esc(reader.result)}" alt="">`;
+        };
+        reader.readAsDataURL(f);
+      }
+    };
+  }
+}
+
+function mandalaSvg() {
+  const outerPetals = Array.from({ length: 16 }, (_, i) => {
+    const deg = i * 22.5;
+    return `<g transform="rotate(${deg})">
+      <path d="M0 -86 C9 -73 11 -60 0 -52 C-11 -60 -9 -73 0 -86 Z" fill="url(#mandalaOuter)" stroke="url(#mandalaGold)" stroke-width="0.9"/>
+      <circle cx="0" cy="-93" r="1.8" fill="url(#mandalaGold)" opacity="0.88"/>
+    </g>`;
+  }).join("");
+  const midPetals = Array.from({ length: 12 }, (_, i) => {
+    const deg = i * 30;
+    return `<g transform="rotate(${deg})">
+      <path d="M0 -68 C11 -55 12 -38 0 -28 C-12 -38 -11 -55 0 -68 Z" fill="url(#mandalaMid)" stroke="url(#mandalaGold)" stroke-width="1"/>
+      <path d="M0 -59 C5 -49 5 -40 0 -34 C-5 -40 -5 -49 0 -59 Z" fill="none" stroke="url(#mandalaPearl)" stroke-width="0.7" opacity="0.72"/>
+      <circle cx="0" cy="-47" r="1.5" fill="url(#mandalaPearl)" opacity="0.85"/>
+    </g>`;
+  }).join("");
+  const innerPetals = Array.from({ length: 8 }, (_, i) => {
+    const deg = i * 45;
+    return `<g transform="rotate(${deg})">
+      <path d="M0 -42 C9 -31 9 -18 0 -10 C-9 -18 -9 -31 0 -42 Z" fill="url(#mandalaInner)" stroke="url(#mandalaPearl)" stroke-width="0.95"/>
+      <path d="M0 -34 L0 -15" stroke="url(#mandalaGold)" stroke-width="0.7" opacity="0.8"/>
+    </g>`;
+  }).join("");
+
+  return `<svg class="mandalaSvg" viewBox="-114 -114 228 228" aria-hidden="true">
+    <defs>
+      <radialGradient id="mandalaAura" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" style="stop-color:var(--m-aura-1);stop-opacity:0.58"/>
+        <stop offset="48%" style="stop-color:var(--m-aura-2);stop-opacity:0.24"/>
+        <stop offset="82%" style="stop-color:var(--m-aura-3);stop-opacity:0.08"/>
+        <stop offset="100%" style="stop-color:var(--m-aura-3);stop-opacity:0"/>
+      </radialGradient>
+      <linearGradient id="mandalaGold" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" style="stop-color:var(--m-gold-1)"/>
+        <stop offset="50%" style="stop-color:var(--m-gold-2)"/>
+        <stop offset="100%" style="stop-color:var(--m-gold-3)"/>
+      </linearGradient>
+      <linearGradient id="mandalaPearl" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" style="stop-color:var(--m-pearl-1)"/>
+        <stop offset="100%" style="stop-color:var(--m-pearl-2)"/>
+      </linearGradient>
+      <linearGradient id="mandalaOuter" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" style="stop-color:var(--m-outer-1);stop-opacity:0.32"/>
+        <stop offset="100%" style="stop-color:var(--m-outer-2);stop-opacity:0.16"/>
+      </linearGradient>
+      <linearGradient id="mandalaMid" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" style="stop-color:var(--m-mid-1);stop-opacity:0.48"/>
+        <stop offset="100%" style="stop-color:var(--m-mid-2);stop-opacity:0.28"/>
+      </linearGradient>
+      <linearGradient id="mandalaInner" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" style="stop-color:var(--m-inner-1);stop-opacity:0.9"/>
+        <stop offset="65%" style="stop-color:var(--m-inner-2);stop-opacity:0.68"/>
+        <stop offset="100%" style="stop-color:var(--m-inner-3);stop-opacity:0.48"/>
+      </linearGradient>
+    </defs>
+    <circle class="mandalaGlow" r="106" fill="url(#mandalaAura)"/>
+    <circle r="102" fill="none" stroke="currentColor" stroke-opacity="0.16" stroke-width="2"/>
+    <circle id="breathRing" r="102" fill="none" stroke="url(#mandalaGold)" stroke-width="2.4" stroke-linecap="round" pathLength="60" stroke-dasharray="60" stroke-dashoffset="60" transform="rotate(-90)"/>
+    <g class="mandalaLayer outerRing">
+      <circle r="88" fill="none" stroke="url(#mandalaGold)" stroke-width="0.65" stroke-dasharray="2 4.5" opacity="0.68"/>
+      ${outerPetals}
+    </g>
+    <g class="mandalaLayer midRing">
+      <circle r="54" fill="none" stroke="url(#mandalaGold)" stroke-width="0.7" opacity="0.55"/>
+      ${midPetals}
+    </g>
+    <g class="mandalaLayer innerRing">
+      ${innerPetals}
+      <circle r="13" fill="url(#mandalaGold)" opacity="0.28"/>
+      <circle r="8.5" fill="url(#mandalaPearl)" stroke="url(#mandalaGold)" stroke-width="1.2"/>
+      <circle r="3.2" fill="#fff"/>
+    </g>
+  </svg>`;
+}
+
+function breathe() {
+  const quoteText = (state.breathQuote ?? "").trim();
+  open(
+    "One quiet minute",
+    `<div class="centered breatheView">
+      <div class="mandalaStage inhale" id="mandalaStage">${mandalaSvg()}</div>
+      <h2 id="cue" class="breatheCue">Breathe in</h2>
+      <p id="left" class="breatheLeft">60 seconds</p>
+      <div class="breathQuoteBox" id="breathQuoteBox">
+        <blockquote class="breathQuoteText" id="breathQuoteDisplay">${quoteText ? `“${esc(quoteText)}”` : `“${DEFAULT_BREATH_QUOTE}”`}</blockquote>
+        ${btn("editBreathQuote", quoteText ? "Edit your breathing quote" : "Add your own quote", icon("pen-line") + (quoteText ? "Edit quote" : "Add your quote"), "textbutton quoteEditBtn")}
+        <div class="quoteEditor" id="quoteEditor" hidden>
+          <label for="breathQuoteInput" class="visually-hidden">Your breathing quote</label>
+          <input id="breathQuoteInput" type="text" maxlength="160" value="${esc(quoteText)}" placeholder="Write a quiet mantra or quote…"/>
+          <div class="quoteEditorBtns">
+            ${btn("cancelBreathQuote", "Cancel editing quote", "Cancel", "soft")}
+            ${btn("saveBreathQuote", "Save breathing quote", "Save quote", "primary")}
+          </div>
+        </div>
+      </div>
+    </div>`,
+    () => {
+      if (!$("#quoteEditor")?.hidden) {
+        $('[data-do="saveBreathQuote"]')?.click();
+      }
+    },
+  );
+  const start = Date.now(),
+    d = getDay();
+  clearInterval(breatheTimer);
+  const updateBreathe = () => {
+    const elapsedSec = (Date.now() - start) / 1000;
+    const n = Math.floor(elapsedSec);
+    if (n >= 60) {
+      clearInterval(breatheTimer);
+      pushUndo("Breathing minute");
+      d.breath = (d.breath || 0) + 1;
+      return finish("One minute logged", { undo: true });
+    }
+    const phase = elapsedSec % 10;
+    const inhaling = phase < 4;
+    const stage = $("#mandalaStage");
+    if (stage) {
+      stage.classList.toggle("inhale", inhaling);
+      stage.classList.toggle("exhale", !inhaling);
+    }
+    const ring = $("#breathRing");
+    if (ring) ring.setAttribute("stroke-dashoffset", String(Math.max(0, 60 - elapsedSec).toFixed(2)));
+    const cue = $("#cue");
+    if (cue) cue.textContent = inhaling ? "Breathe in" : "Breathe out";
+    const left = $("#left");
+    if (left) left.textContent = 60 - n + " seconds";
+  };
+  updateBreathe();
+  breatheTimer = setInterval(updateBreathe, 180);
+}
+
+function settings() {
+  const sc = sceneKind();
+  open(
+    "Your planner",
+    field(
+      "First name",
+      "name",
+      state.profile,
+      "text",
+      'required maxlength="24"',
+    ) +
+      `<div class="sceneSetting"><span class="fileFieldLabel">Scene theme</span><div class="sceneSwitchRow" role="radiogroup" aria-label="Scene theme">${btn("setScene", "Koi pond scene", icon("droplets") + "<span>Koi pond</span>", "sceneOpt " + (sc === "pond" ? "active" : ""), "pond", `role="radio" aria-checked="${sc === "pond"}"`)}${btn("setScene", "Meadow home scene", icon("flower-2") + "<span>Meadow home</span>", "sceneOpt " + (sc === "meadow" ? "active" : ""), "meadow", `role="radio" aria-checked="${sc === "meadow"}"`)}</div></div>` +
+      '<p>Entries stay in this browser. Export a backup before clearing site data or moving devices.</p><div class="inline">' +
+      btn("export", "Export backup", "Export backup", "soft") +
+      btn("import", "Restore backup", "Restore", "soft") +
+      '</div><input hidden type="file" id="restore" accept=".json">' +
+      (state.tasks.concat(state.habits).some((t) => t.sample)
+        ? btn(
+            "clear",
+            "Remove sample entries",
+            "Remove untouched examples",
+            "textbutton",
+          )
+        : "") +
+      submit(),
+    (v) => {
+      pushUndo("Rename profile");
+      state.profile = v.name.trim() || "Sai";
+      finish("Profile updated", { undo: true });
+    },
+  );
+  $("#restore").onchange = async (e) => {
+    try {
+      const data = JSON.parse(await e.target.files[0].text());
+      if (!valid(data)) throw Error();
+      open(
+        "Restore backup?",
+        "<p>This will replace the entries in this browser.</p>" +
+          submit("Replace entries"),
+        () => {
+          pushUndo("Restore backup");
+          state = data;
+          day = today();
+          view = "today";
+          finish("Backup restored", { undo: true });
+        },
+      );
+    } catch {
+      notify("Could not read this Daybloom backup");
+    }
+  };
+}
+
+function valid(o) {
+  const str = (v) => typeof v === "string",
+    num = Number.isFinite,
+    dt = (d) => str(d) && /^\d{4}-\d\d-\d\d$/.test(d) && key(date(d)) === d;
+  return (
+    o &&
+    str(o.profile) &&
+    o.profile.trim() &&
+    ["cream", "sage", "plum"].includes(o.theme) &&
+    num(o.budget) &&
+    o.days &&
+    o.reset &&
+    typeof o.days === "object" &&
+    typeof o.reset === "object" &&
+    !Array.isArray(o.days) &&
+    !Array.isArray(o.reset) &&
+    Object.entries(o.days).every(
+      ([k, d]) =>
+        dt(k) &&
+        d &&
+        typeof d === "object" &&
+        (d.note == null || str(d.note)) &&
+        ["water", "sleep", "breath", "mood"].every(
+          (s) => d[s] == null || num(d[s]),
+        ),
+    ) &&
+    Object.entries(o.reset).every(
+      ([k, v]) =>
+        dt(k) && v && typeof v === "object" && Object.values(v).every(str),
+    ) &&
+    ["tasks", "books", "goals", "expenses", "habits"].every(
+      (c) =>
+        Array.isArray(o[c]) &&
+        o[c].every((i) => i && /^[a-z0-9-]+$/i.test(i.id) && str(i.title)),
+    ) &&
+    o.tasks.every(
+      (t) =>
+        (!t.day || dt(t.day)) &&
+        str(t.time) &&
+        /^($|\d\d:\d\d)$/.test(t.time) &&
+        num(t.minutes),
+    ) &&
+    o.habits.every(
+      (h) =>
+        [0, 1, 2].includes(h.flower) &&
+        Array.isArray(h.days) &&
+        h.days.every(dt),
+    ) &&
+    o.books.every((b) => num(b.total) && num(b.page)) &&
+    o.expenses.every(
+      (x) => num(x.amount) && dt(x.day) && ["INR", "USD"].includes(x.currency),
+    ) &&
+    o.goals.every(
+      (g) => !g.photo || /^data:image\/(png|jpeg|webp);base64,/.test(g.photo),
+    )
+  );
+}
+
+function celebrate(k, strong) {
+  if (view !== "today" || reduceMotion.matches) return;
+  const list = goals();
+  const i = list.findIndex((x) => x.type === k || x.id === k);
+  if (i < 0) return;
+  const el = $(`.pendant[data-idx="${i}"]`);
+  const plant = $(`.meadowPlant[data-idx="${i}"]`);
+  const tile = $(`.tile[data-idx="${i}"]`);
+  if (tile) {
+    tile.animate(
+      [{ transform: "scale(0.97)" }, { transform: "scale(1.015)" }, { transform: "scale(1)" }],
+      { duration: 360, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }
+  if (plant && strong && list[i].on) {
+    plant.animate(
+      [
+        { transform: "translateX(-50%) scale(0.92)" },
+        { transform: "translateX(-50%) scale(1.09)" },
+        { transform: "translateX(-50%) scale(1)" },
+      ],
+      { duration: 640, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }
+  if (el) {
+    el.animate(
+      [
+        { transform: "translateY(0)" },
+        { transform: "translateY(-6px)" },
+        { transform: "translateY(0)" },
+      ],
+      { duration: 540, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+    if (strong && list[i].on) {
+      el.querySelector(".jewel")?.animate(
+        [
+          { filter: "brightness(1)" },
+          { filter: "brightness(2.1)" },
+          { filter: "brightness(1)" },
+        ],
+        { duration: 760, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+    }
+  }
+}
+
+function navigate(a) {
+  kbGrab = null;
+  if (view !== a) animateNextView = true;
+  view = a;
+  modal.close();
+  render();
+  window.scrollTo(0, 0);
+}
+
+document.addEventListener("click", (e) => {
+  if (
+    main.dataset.suppressClick &&
+    Date.now() < Number(main.dataset.suppressClick)
+  ) {
+    return;
+  }
+  const el = e.target.closest("[data-do]");
+  if (!el) return;
+  const { do: a, id } = el.dataset,
+    find = (c) => state[c].find((x) => x.id === id);
+
+  if (a.startsWith("delete")) {
+    const col = a.slice(6).toLowerCase();
+    const item = find(col);
+    if (!item) return;
+    return open(
+      "Delete this entry?",
+      "<p>" + esc(item.title) + " and its history will be removed.</p>" + submit("Delete"),
+      () => {
+        pushUndo("Delete " + item.title);
+        state[col] = state[col].filter((t) => t.id !== id);
+        finish("Deleted", { undo: true });
+      },
+    );
+  }
+
+  switch (a) {
+    case "undo":
+      return performUndo();
+    case "today":
+      day = today();
+      return navigate(a);
+    case "more":
+      return open(
+        "More to explore",
+        '<div class="more">' +
+          Object.entries(extras)
+            .map(([k, [i, s]]) => btn(k, s, icon(i) + s, "soft"))
+            .join("") +
+          "</div>",
+      );
+    case "close":
+      return modal.close();
+    case "prev":
+    case "next":
+      day = add(day, (a === "next" ? 1 : -1) * (view === "week" ? 7 : 1));
+      break;
+    case "now":
+      day = today();
+      break;
+    case "date":
+      return open(
+        "Choose a date",
+        field("Date", "d", day, "date") + submit("Go to date"),
+        (v) => {
+          day = v.d;
+          finish();
+        },
+      );
+    case "goto":
+      day = id;
+      return navigate("today");
+    case "settings":
+      return settings();
+    case "expand": {
+      expanded = !expanded;
+      document.body.classList.toggle("wideRail", expanded);
+      const railEl = $(".rail");
+      if (railEl) {
+        railEl.classList.toggle("expanded", expanded);
+        const expBtn = $('[data-do="expand"]', railEl);
+        if (expBtn) {
+          const lbl = expanded ? "Collapse sidebar" : "Expand sidebar";
+          const txt = expanded ? "Collapse" : "Expand";
+          expBtn.setAttribute("aria-expanded", String(expanded));
+          expBtn.setAttribute("aria-label", lbl);
+          expBtn.title = lbl;
+          expBtn.innerHTML =
+            icon(expanded ? "chevrons-left" : "chevrons-right") +
+            `<span>${txt}</span>`;
+          draw();
+          expBtn.focus({ preventScroll: true });
+        }
+      } else {
+        $("header").innerHTML = rail();
+        draw();
+      }
+      return;
+    }
+    case "quick":
+      return showCapture();
+    case "pickCapture":
+      captureChoice = +id;
+      renderCapturePreview();
+      return;
+    case "daylight":
+      return toggleDaylightInPlace(true);
+    case "nighttime":
+      return toggleDaylightInPlace(false);
+    case "toggleScene":
+      state.scene = sceneKind() === "meadow" ? "pond" : "meadow";
+      finish(state.scene === "meadow" ? "Meadow home theme" : "Koi pond theme");
+      return;
+    case "setScene":
+      state.scene = id === "meadow" ? "meadow" : "pond";
+      finish(state.scene === "meadow" ? "Meadow home theme" : "Koi pond theme");
+      return;
+    case "editBreathQuote": {
+      const ed = $("#quoteEditor");
+      const btnEl = $(".quoteEditBtn");
+      if (ed) ed.hidden = false;
+      if (btnEl) btnEl.hidden = true;
+      const inp = $("#breathQuoteInput");
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+      return;
+    }
+    case "cancelBreathQuote": {
+      const ed = $("#quoteEditor");
+      const btnEl = $(".quoteEditBtn");
+      if (ed) ed.hidden = true;
+      if (btnEl) btnEl.hidden = false;
+      return;
+    }
+    case "saveBreathQuote": {
+      const inp = $("#breathQuoteInput");
+      if (!inp) return;
+      const val = inp.value.trim();
+      pushUndo("Update breathing quote");
+      state.breathQuote = val;
+      save();
+      const disp = $("#breathQuoteDisplay");
+      if (disp) disp.textContent = `“${val || DEFAULT_BREATH_QUOTE}”`;
+      const ed = $("#quoteEditor");
+      const btnEl = $(".quoteEditBtn");
+      if (ed) ed.hidden = true;
+      if (btnEl) {
+        btnEl.hidden = false;
+        btnEl.innerHTML = icon("pen-line") + (val ? "Edit quote" : "Add your quote");
+        draw();
+      }
+      // Update Today breathing card quote quietly in place if visible behind dialog
+      const card = $(".breathingCard");
+      if (card) {
+        let bq = $(".cardQuote", card);
+        if (val) {
+          if (!bq) {
+            bq = document.createElement("blockquote");
+            bq.className = "cardQuote";
+            card.insertBefore(bq, $('[data-do="breathe"]', card));
+          }
+          bq.textContent = `“${val}”`;
+        } else {
+          bq?.remove();
+        }
+      }
+      notify(val ? "Quote saved" : "Reset to default quote", { undo: true });
+      return;
+    }
+    case "weekMode":
+      state.weekMode = id;
+      kbGrab = null;
+      finish();
+      return;
+    case "toggleSnap":
+      state.snap15 = !snap15();
+      finish(state.snap15 ? "15-minute snapping on" : "Free 5-minute placement");
+      return;
+    case "selectAgendaDay":
+      day = id;
+      render();
+      return;
+    case "slotAdd": {
+      const [d, tm] = id.split("|");
+      return editTask({ day: d, time: tm, minutes: 30 });
+    }
+    case "scheduleQuick":
+      return quickScheduleModal(find("tasks"));
+    case "applyQuickDay": {
+      const [tid, d] = id.split("|");
+      const t = state.tasks.find((x) => x.id === tid);
+      if (!t) return;
+      pushUndo("Move " + t.title);
+      t.day = d;
+      t.sample = false;
+      finish("Moved to " + fmt(d, { weekday: "short", day: "numeric" }), {
+        undo: true,
+      });
+      return;
+    }
+    case "applyQuickTime": {
+      const [tid, tm] = id.split("|");
+      const t = state.tasks.find((x) => x.id === tid);
+      if (!t) return;
+      pushUndo("Set time for " + t.title);
+      t.time = tm;
+      if (!t.day) t.day = day;
+      t.sample = false;
+      finish(tm ? "Time set · " + timeLabel(tm) : "Set to anytime", {
+        undo: true,
+      });
+      return;
+    }
+    case "quickPlace": {
+      const [tid, tm] = id.split("|");
+      const t = state.tasks.find((x) => x.id === tid);
+      if (!t) return;
+      pushUndo("Schedule " + t.title);
+      t.day = day;
+      t.time = tm;
+      t.sample = false;
+      finish(`Scheduled · ${timeLabel(tm)}`, { undo: true });
+      return;
+    }
+    case "nudgeTask": {
+      const [tid, deltaStr] = id.split("|");
+      const t = state.tasks.find((x) => x.id === tid);
+      if (!t) return;
+      const delta = Number(deltaStr);
+      pushUndo("Shift " + t.title);
+      const base = parseTimeMinutes(t.time) ?? 9 * 60;
+      t.time = formatMinutesTime(base + delta);
+      t.sample = false;
+      finish(`${t.title} · ${timeLabel(t.time)}`, { undo: true });
+      return;
+    }
+    case "shiftDay": {
+      const [tid, dStr] = id.split("|");
+      const t = state.tasks.find((x) => x.id === tid);
+      if (!t) return;
+      pushUndo("Move " + t.title);
+      t.day = add(t.day || day, Number(dStr));
+      t.sample = false;
+      finish(`Moved to ${fmt(t.day, { weekday: "short", day: "numeric" })}`, {
+        undo: true,
+      });
+      return;
+    }
+    case "unscheduleTask": {
+      const t = find("tasks");
+      if (!t) return;
+      pushUndo("Unschedule " + t.title);
+      t.day = "";
+      t.time = "";
+      t.sample = false;
+      finish("Moved to unscheduled bucket", { undo: true });
+      return;
+    }
+    case "grabTask": {
+      const t = find("tasks");
+      if (!t) return;
+      if (kbGrab && kbGrab.id === t.id) {
+        // Drop and commit
+        const changed =
+          kbGrab.origDay !== t.day || kbGrab.origTime !== t.time;
+        kbGrab = null;
+        render();
+        save();
+        if (changed) {
+          notify(
+            `Dropped · ${fmt(t.day, { weekday: "short", day: "numeric" })} ${timeLabel(t.time)}`,
+            { undo: true },
+          );
+          announce(`Dropped ${t.title}`);
+        } else {
+          announce(`Released ${t.title}`);
+        }
+        $(`.gridMoveBtn[data-id="${t.id}"]`)?.focus({ preventScroll: true });
+        return;
+      }
+      pushUndo("Move " + t.title);
+      kbGrab = {
+        id: t.id,
+        origDay: t.day,
+        origTime: t.time,
+      };
+      render();
+      $(`.gridMoveBtn[data-id="${t.id}"]`)?.focus({ preventScroll: true });
+      notify("Use arrow keys to move · Enter to drop · Esc to cancel");
+      announce(
+        `Grabbed ${t.title}. Use arrow keys to change day or time, Enter to drop, Escape to cancel.`,
+      );
+      return;
+    }
+    case "stats":
+      return open(
+        "Your daily glow",
+        "<p>Each completed habit earns 20 XP. The first eight appear in the scene. Finishing a task earns another 5 XP. Sample tasks don’t count.</p><p>Log a habit or a wellness entry to keep your daily streak going. Each habit also has its own protected rest days.</p>" +
+          btn("garden", "View habits", "View habits", "soft"),
+      );
+    case "rest":
+      return open(
+        "Last night’s sleep",
+        field(
+          "Hours slept · quarter-hour steps",
+          "sleep",
+          getDay().sleep ?? 7,
+          "number",
+          'required min="0" max="12" step=".25"',
+        ) + submit("Save sleep"),
+        (v) => {
+          pushUndo("Sleep log");
+          getDay().sleep = +v.sleep;
+          finish("Sleep logged", { undo: true });
+        },
+      );
+    case "feel":
+      return open("How are you feeling?", faces(getDay().mood));
+    case "clear":
+      pushUndo("Remove sample entries");
+      state.tasks = state.tasks.filter((t) => !t.sample);
+      state.habits = state.habits.filter((h) => !h.sample);
+      finish("Removed untouched examples", { undo: true });
+      return;
+    case "export": {
+      const anchor = document.createElement("a");
+      anchor.href = URL.createObjectURL(
+        new Blob([JSON.stringify(state)], { type: "application/json" }),
+      );
+      anchor.download = "daybloom-" + today() + ".json";
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(anchor.href), 8000);
+      return;
+    }
+    case "import":
+      return $("#restore").click();
+    case "bucket":
+      return editTask({ day: "" });
+    case "newTask":
+      return editTask({ day: id || day });
+    case "editTask":
+      return editTask(find("tasks"));
+    case "check": {
+      const t = find("tasks");
+      if (!t) return;
+      pushUndo((t.done ? "Reopen " : "Complete ") + t.title);
+      t.done = !t.done;
+      t.sample = false;
+      if (view === "today" && patchTaskInPlace(t.id)) {
+        notify(t.done ? "Task completed" : "Task reopened", { undo: true });
+        return;
+      }
+      finish(t.done ? "Task completed" : "Task reopened", { undo: true });
+      return;
+    }
+    case "newHabit":
+    case "habit":
+      return editHabit(find("habits"));
+    case "past":
+    case "log": {
+      const [hid, d = day] = id.split("|");
+      if (d > today()) return notify("Check in when the day arrives.");
+      const h = state.habits.find((x) => x.id === hid);
+      if (!h) return;
+      const wasDone = h.days.includes(d);
+      pushUndo((wasDone ? "Uncheck " : "Log ") + h.title);
+      h.days = wasDone ? h.days.filter((k) => k !== d) : [...h.days, d];
+      h.sample = false;
+      if (view === "today" && a === "log" && syncTodayState(h.id)) {
+        save();
+        notify(wasDone ? `${h.title} unchecked` : `${h.title} logged`, {
+          undo: true,
+        });
+        return;
+      }
+      const pos = window.scrollY;
+      finish(wasDone ? `${h.title} unchecked` : `${h.title} logged`, {
+        undo: true,
+      });
+      window.scrollTo(0, pos);
+      return;
+    }
+    case "pour":
+    case "less": {
+      const before = getDay().water || 0;
+      const after = Math.min(99, Math.max(0, before + (a === "pour" ? 1 : -1)));
+      if (after === before) return;
+      pushUndo(a === "pour" ? "Pour glass" : "Remove glass");
+      getDay().water = after;
+      if (patchWaterInPlace(before, after)) {
+        notify(
+          after === 8 && before < 8
+            ? "8 glasses reached · Lemon unlocked!"
+            : `Water · ${after} / 8 glasses`,
+          { undo: true },
+        );
+        return;
+      }
+      finish(`Water · ${after} / 8 glasses`, { undo: true });
+      return;
+    }
+    case "mood": {
+      pushUndo("Mood check-in");
+      getDay().mood = +id;
+      if (modal.open) modal.close();
+      if (view === "today") {
+        patchMoodInPlace(+id);
+        notify("Mood · " + moods[+id], { undo: true });
+        return;
+      }
+      finish("Mood · " + moods[+id], { undo: true });
+      return;
+    }
+    case "entry":
+      day = id;
+      render();
+    case "note":
+      return open(
+        "A note for " + fmt(day),
+        '<label>How did it feel?<textarea name="note" autofocus maxlength="1500">' +
+          esc(getDay().note) +
+          "</textarea></label>" +
+          submit("Save note"),
+        (v) => {
+          pushUndo("Journal note");
+          getDay().note = v.note;
+          finish("Note saved", { undo: true });
+        },
+      );
+    case "pages": {
+      const input = $("dialog [name=page]");
+      const total = +$("dialog [name=total]").value || 1;
+      const next = Math.min(total, +input.value + Number(id));
+      input.value = next;
+      const pct = Math.round((next / total) * 100);
+      const countEl = $(".flipbook .bookCount");
+      if (countEl) countEl.textContent = `${next} / ${total} pages`;
+      const pctEl = $(".flipbook .bookPct");
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      const bar = $(".flipbook .bookBar i");
+      if (bar) bar.style.width = `${pct}%`;
+      const leaf = $("#bookLeaf");
+      if (leaf && !reduceMotion.matches) {
+        leaf.classList.remove("turning");
+        void leaf.offsetWidth;
+        leaf.classList.add("turning");
+      }
+      return;
+    }
+    case "shuffleBookColor": {
+      const inp = $("#bookColorInput");
+      const bookEl = $("#modalBook3d");
+      if (!inp || !bookEl) return;
+      const cur = Number(inp.value) || 0;
+      const next = (cur + 1 + Math.floor(Math.random() * (BOOK_PALETTES.length - 1))) % BOOK_PALETTES.length;
+      inp.value = String(next);
+      const p = BOOK_PALETTES[next];
+      bookEl.style.setProperty("--b1", p.bg1);
+      bookEl.style.setProperty("--b2", p.bg2);
+      bookEl.style.setProperty("--bs1", p.sp1);
+      bookEl.style.setProperty("--bs2", p.sp2);
+      bookEl.style.setProperty("--bfoil", p.foil);
+      return;
+    }
+    case "presetMin": {
+      const mins = Number(id);
+      const pgs = state.forecast?.pages ?? 15;
+      state.forecast = { minutes: mins, pages: pgs };
+      const el = $("#minutes");
+      if (el) el.value = String(mins);
+      updateForecastUI(mins, pgs);
+      save();
+      return;
+    }
+    case "presetPage": {
+      const pgs = Number(id);
+      const mins = state.forecast?.minutes ?? 30;
+      state.forecast = { minutes: mins, pages: pgs };
+      const el = $("#pages");
+      if (el) el.value = String(pgs);
+      updateForecastUI(mins, pgs);
+      save();
+      return;
+    }
+    case "petCat":
+      return petMeadowCat();
+    case "toggleMoodTag":
+      return patchMoodTagInPlace(id);
+    case "taskFilter":
+      taskFilter = id === "priority" ? "priority" : "all";
+      render();
+      return;
+    case "journalFilter":
+      journalMoodFilter = id;
+      render();
+      return;
+    case "shelfFilter":
+      shelfFilter = id;
+      render();
+      return;
+    case "newPriority":
+      return editTask({ day, priority: "high" });
+    case "cyclePriority": {
+      const t = find("tasks");
+      if (!t) return;
+      const order = ["", "high", "medium", "low"];
+      const next = order[(order.indexOf(t.priority || "") + 1) % order.length];
+      pushUndo("Set priority for " + t.title);
+      t.priority = next;
+      t.sample = false;
+      finish(next ? `${t.title} · ${PRIORITY_META[next][1]}` : `${t.title} · Normal priority`, { undo: true });
+      return;
+    }
+    case "pomoToggle":
+      return togglePomo();
+    case "pomoMode":
+      return setPomoMode(id);
+    case "pomoReset":
+      clearInterval(pomo.timer);
+      pomo.timer = 0;
+      pomo.running = false;
+      pomo.seconds = pomo.total;
+      syncPomoUI();
+      return;
+    case "pomoSkip":
+      return completePomoSession(true);
+    case "pomoSound":
+      pomo.sound = !pomo.sound;
+      if (pomo.sound) playSoftSound("bell");
+      render();
+      return;
+    case "book":
+      return editBook(find("books"));
+    case "closeCelebrate":
+      $("#celebrateOverlay")?.remove();
+      return;
+    case "visionMode":
+      state.visionMode = id;
+      finish();
+      return;
+    case "toggleMilestone": {
+      const [gid, idxStr] = id.split("|");
+      const g = state.goals.find((x) => x.id === gid);
+      if (!g) return;
+      const ms = goalMilestones(g).map((m) => ({ ...m }));
+      const idx = Number(idxStr);
+      if (!ms[idx]) return;
+      pushUndo("Toggle milestone");
+      ms[idx].done = !ms[idx].done;
+      g.milestones = ms;
+      g.step = ms[0]?.text || g.step || "";
+      const allDone = ms.length > 0 && ms.every((m) => m.done);
+      finish(ms[idx].done ? "Milestone complete!" : "Milestone reopened", {
+        undo: true,
+      });
+      if (allDone) showCelebration(g.title, "Every milestone reached. Quiet consistency wins.");
+      return;
+    }
+    case "goal":
+      return editGoal(find("goals"));
+    case "expense":
+      return editExpense(find("expenses"));
+    case "budget":
+      return open(
+        "Monthly budget",
+        field(
+          "Monthly limit in ₹ · 0 to disable",
+          "budget",
+          state.budget,
+          "number",
+          'required min="0" step=".01"',
+        ) + submit(),
+        (v) => {
+          pushUndo("Update budget");
+          state.budget = +v.budget;
+          finish("Budget updated", { undo: true });
+        },
+      );
+    case "breathe":
+      return breathe();
+    default:
+      return navigate(a);
+  }
+  const pos = window.scrollY;
+  finish();
+  window.scrollTo(0, pos);
+});
+
+document.addEventListener("keydown", (e) => {
+  // Keyboard drag-and-drop sensor for Time Grid (dnd-kit inspired)
+  if (kbGrab && view === "week" && weekMode() === "grid") {
+    const t = state.tasks.find((x) => x.id === kbGrab.id);
+    if (!t) {
+      kbGrab = null;
+      return;
+    }
+    const step = snap15() ? 15 : 5;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      t.day = kbGrab.origDay;
+      t.time = kbGrab.origTime;
+      undoStack.pop();
+      const tid = t.id;
+      kbGrab = null;
+      render();
+      $(`.gridMoveBtn[data-id="${tid}"]`)?.focus({ preventScroll: true });
+      announce("Move cancelled");
+      return;
+    }
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      const tid = t.id;
+      const changed =
+        kbGrab.origDay !== t.day || kbGrab.origTime !== t.time;
+      kbGrab = null;
+      render();
+      save();
+      $(`.gridMoveBtn[data-id="${tid}"]`)?.focus({ preventScroll: true });
+      if (changed) {
+        notify(
+          `Moved · ${fmt(t.day, { weekday: "short", day: "numeric" })} ${timeLabel(t.time)}`,
+          { undo: true },
+        );
+      }
+      announce(`Dropped ${t.title}`);
+      return;
+    }
+    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+      e.preventDefault();
+      const startMon = monday(day);
+      const endSun = add(startMon, 6);
+      if (e.key === "ArrowLeft" && t.day > startMon) t.day = add(t.day, -1);
+      if (e.key === "ArrowRight" && t.day < endSun) t.day = add(t.day, 1);
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        const cur = parseTimeMinutes(t.time) ?? 9 * 60;
+        const next = Math.max(
+          0,
+          Math.min(23 * 60 + 45, cur + (e.key === "ArrowDown" ? step : -step)),
+        );
+        t.time = formatMinutesTime(next);
+      }
+      t.sample = false;
+      render();
+      $(`.gridMoveBtn[data-id="${t.id}"]`)?.focus({ preventScroll: true });
+      announce(
+        `${t.title} moved to ${fmt(t.day, { weekday: "long", day: "numeric" })} at ${timeLabel(t.time)}`,
+      );
+      return;
+    }
+  }
+
+  const inField = ["INPUT", "TEXTAREA", "SELECT"].includes(
+    document.activeElement?.tagName,
+  );
+  if (e.key === "/" && !modal.open && !inField) {
+    e.preventDefault();
+    showCapture();
+  }
+  if (
+    (e.ctrlKey || e.metaKey) &&
+    !e.shiftKey &&
+    e.key.toLowerCase() === "z" &&
+    !modal.open &&
+    !inField
+  ) {
+    if (undoStack.length) {
+      e.preventDefault();
+      performUndo();
+    }
+  }
+});
+
+render();
+if ("serviceWorker" in navigator)
+  navigator.serviceWorker
+    .register("./sw.js")
+    .catch(() => notify("Offline mode unavailable in this browser."));

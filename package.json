@@ -1,0 +1,20 @@
+{
+  "name": "daybloom",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/fraunces": "^5.2.5",
+    "@fontsource-variable/dm-sans": "^5.2.5",
+    "lucide": "^0.544.0",
+    "chrono-node": "^2.8.0",
+    "esbuild": "^0.25.9",
+    "dexie": "^4.2.0",
+    "prettier": "^3.6.2",
+    "@fontsource/instrument-serif": "^5.2.5"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test.mjs",
+    "build:vendor": "esbuild vendor.js --bundle --format=esm --minify --outfile=dist/assets/vendor.js"
+  }
+}

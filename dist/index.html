@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#1a142b" />
+    <title>Daybloom · Personal planner</title>
+    <link rel="icon" href="assets/bloom.svg" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="glass.css" />
+    <link rel="preload" href="assets/pond.webp" as="image" />
+    <link
+      rel="preload"
+      href="assets/serif.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+  </head>
+  <body>
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+    <div class="scenery"></div>
+    <div class="grain"></div>
+    <header></header>
+    <main id="main-content" tabindex="-1"></main>
+    <dialog aria-labelledby="modalTitle"></dialog>
+    <div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="srAnnounce" class="visually-hidden" aria-live="assertive" aria-atomic="true"></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
