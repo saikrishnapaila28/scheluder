@@ -1,19 +1,50 @@
-# Daybloom • Koi edition
+# Daybloom (`scheluder`)
 
-Extract the folder, then double-click Start-Daybloom.cmd on Windows with Node.js 20 or later. Or open this folder in Antigravity and run npm start. Visit http://127.0.0.1:4917/ if needed. Keep the terminal open while using it. No package installation is needed to run the planner.
+A serene, offline-first personal planner built with frosted liquid glassmorphism, living illustrated scenes, and tactile micro-interactions. Runs locally with zero runtime installation or external accounts—all data stays private in your browser's IndexedDB (`daybloom-v1`).
 
-## Upgrading
+## Scenes & Themes
 
-Use the same browser profile and address to keep your original data. Stop the old server before starting this version. Export a backup in Settings first. If you switch between the private site and the local copy, use Settings → Export backup and then Restore on the other copy. Restore replaces that copy’s entries. JSON backups include private notes and photos. Keep them private. There is no automatic sync.
+- **Koi Pond (Night & Day)**: Midnight navy reflections and sunlit jade water with animated koi ripples, firefly glints, hoverable water-drop pebbles, and matching crystal habit cards.
+- **Meadow Home (Night & Day)**: Velvet twilight purple and warm sunrise cottage vistas with rising sun/moon cycles, twinkling stars & floating lanterns, sprouting habit flowers that bloom into full petals when completed, and an interactive cottage cat you can pet.
+- **Glassmorphism & Motion**: Hardware-composited liquid glass cards, spring-tuned interactions, native-FPS canvas atmosphere, custom themed cursors, and full `prefers-reduced-motion` support.
 
-## Using your pond
+## Features
 
-- The moon shows the original midnight artwork. The sun switches to its daylight companion. The palette opens Living views. Day or night is saved for this browser.
-- Hover a floating light to see its habit. Tap a light or the matching card to log progress. The first eight cards have lights. Further habits remain available in the grid. Use Habits to edit personal routines and see protected rest days.
-- Pour eight glasses to unlock the lemon. Sleep can be entered with the moon slider, keyboard arrows or the pencil. One breathing session lasts a minute.
-- Press / or click the sidebar plus to capture “piano Friday 3pm”, “metro ₹60”, “drank 2 glasses of water” or “read 15 pages”. Use the Week view to drag dated tasks. Tap the title to edit it or clear the date.
-- Settings lets you rename the planner profile and remove untouched examples. On phones More opens the additional tools.
+- **Today Dashboard**: Daily completion focus ring, top priorities strip, live Pomodoro status, current read progress, 8 luminous habit tiles (partial & full curved fills + sparkle bursts), animated pouring water pitcher (8 glasses unlock a lemon slice), moon sleep arc (drag or keyboard arrows), Pomodoro focus timer (`25m` / `5m` / `15m` + singing-bowl chime), mood check-in with feeling tags, and Indian mandala breathing with an editable personal mantra quote.
+- **Week Planner**: Switch between **Compact**, interactive **Time Grid** (drag-and-drop with optional `15m` snapping), and touch-friendly **Agenda** with quick nudge controls (`±15m`, next day, bucket) and `P1`/`P2`/`P3` priority cycling.
+- **Quick Capture (`/`)**: Natural-language parsing for scheduled tasks (`"Piano Friday 3pm"`), INR/USD expenses (`"metro ₹60"`), hydration (`"drank 2 glasses of water"`), and reading logs (`"read 15 pages"`), with interactive disambiguation and Undo toasts.
+- **Habits Garden**: Smart auto-matched habit emblems, 7-day interactive history pills, and automatic rest-day banking (1 rest day earned per 7 check-ins).
+- **Mood Tracker & Journal**: 14-day visual mood timeline, top feeling summaries, mood filter chips, and full journal notes.
+- **3D Bookshelf**: Interactive 3D textured book spines that tilt open sideways on hover with randomized palettes, plus a 3D page-turning progress modal with author, 5-star ratings, and favorite quotes.
+- **Money & Sunday Reset**: Monthly INR/USD expense tracking against a budget target, plus guided weekly reflection prompts.
+- **Vision Board & Give It a Year**: Masonry vision collage, milestone-tracked goals with custom photo uploads, annual board view, and a live 365-day craft/reading compounding simulator.
 
-## Development
+## Quick Start (Local)
 
-Open this directory as a project and use Antigravity-Koi.txt. The dist directory contains hand-authored source. Never clear it. npm test runs the model checks. npm ci and npm run build:vendor are only needed to rebuild third-party modules. Notices are in dist/assets/licenses.txt. The font files, two pond images, flowers and countryside illustration are bundled locally. The browser caches the shell with a service worker.
+Requirements: Node.js 20 or later (no `npm install` needed to run the built app).
+
+```powershell
+npm start
+```
+
+Or on Windows, double-click `Start-Daybloom.cmd` and open:
+
+```text
+http://127.0.0.1:4917/
+```
+
+Run model & logic checks anytime:
+
+```powershell
+npm test
+```
+
+*(Note: Only run `npm ci && npm run build:vendor` if you modify bundled third-party dependencies in `vendor.js`. The `dist/` directory holds the hand-authored source files.)*
+
+## Deploying
+
+`vercel.json` is preconfigured for zero-build static deployment serving `dist/` (with `Cache-Control: no-cache` on `sw.js` for clean PWA/offline updates). Import the repository in Vercel or deploy via Vercel CLI (`npx vercel --prod`).
+
+## Backups & Privacy
+
+Your planner stores entries locally in `daybloom-v1`. Use **Settings → Export backup** and **Restore** to move JSON backups safely between browsers or hosted copies. Notice that exported JSON backups contain your personal notes and uploaded goal photos—keep them private. Third-party notices are listed in `dist/assets/licenses.txt`.
