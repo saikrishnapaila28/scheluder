@@ -56,10 +56,14 @@ export function createSyncEngine({
   onStatusChange = () => {},
   onStatePulled = () => {},
   promptMergeChoice = async () => "merge",
+  canActivateProvider = async () => ({ ok: true }),
+  onProviderActivated = async () => {},
+  onProviderDeactivated = async () => {},
 } = {}) {
   let config = null;
   let session = null;
   let status = {
+    provider: "supabase",
     mode: "local", // local | unconfigured | offline | syncing | synced | pending | error | auth_expired
     email: "",
     userId: "",
@@ -245,7 +249,11 @@ export function createSyncEngine({
   }
 
   async function activateAuthenticatedUser(nextSess) {
+    const guard = await canActivateProvider("supabase");
+    if (!guard.ok) return guard;
+
     await saveSession(nextSess);
+    await onProviderActivated("supabase");
     const targetScope = `user:${nextSess.userId}`;
     await store.setScope(targetScope);
 
@@ -287,6 +295,8 @@ export function createSyncEngine({
 
   async function signInWithPassword(email, password) {
     if (!config) return { ok: false, error: "Configure Supabase URL and anon key first." };
+    const guard = await canActivateProvider("supabase");
+    if (!guard.ok) return guard;
     try {
       const res = await fetch(`${config.supabaseUrl}/auth/v1/token?grant_type=password`, {
         method: "POST",
@@ -310,6 +320,8 @@ export function createSyncEngine({
 
   async function signUpWithPassword(email, password, displayName = "") {
     if (!config) return { ok: false, error: "Configure Supabase URL and anon key first." };
+    const guard = await canActivateProvider("supabase");
+    if (!guard.ok) return guard;
     try {
       const res = await fetch(`${config.supabaseUrl}/auth/v1/signup`, {
         method: "POST",
@@ -341,6 +353,8 @@ export function createSyncEngine({
 
   async function signInWithOtp(email) {
     if (!config) return { ok: false, error: "Configure Supabase URL and anon key first." };
+    const guard = await canActivateProvider("supabase");
+    if (!guard.ok) return guard;
     try {
       const redirectTo = `${location.origin}${location.pathname}`;
       const res = await fetch(`${config.supabaseUrl}/auth/v1/otp`, {
@@ -372,6 +386,8 @@ export function createSyncEngine({
 
   async function signInWithGoogle() {
     if (!config) return { ok: false, error: "Configure Supabase URL and anon key first." };
+    const guard = await canActivateProvider("supabase");
+    if (!guard.ok) return guard;
     const { verifier, challenge } = await createPkcePair();
     sessionStorage.setItem("daybloom_pkce_verifier", verifier);
     const redirectTo = `${location.origin}${location.pathname}`;
@@ -465,6 +481,7 @@ export function createSyncEngine({
     await saveSession(null);
     await store.setScope("personal");
     if (oldScope) await store.purgeScopeCache(oldScope);
+    await onProviderDeactivated("supabase");
     setStatus({
       mode: "local",
       email: "",
@@ -789,8 +806,10 @@ export function createSyncEngine({
   async function init() {
     await loadConfig();
     const savedSess = await store.getGlobalMeta("syncSession");
-    if (savedSess?.userId) {
+    const activeProv = await store.getGlobalMeta("syncProvider");
+    if (savedSess?.userId && (!activeProv || activeProv === "supabase")) {
       session = savedSess;
+      if (!activeProv) await onProviderActivated("supabase");
       await store.setScope(`user:${savedSess.userId}`);
       setStatus({
         mode: navigator.onLine ? "pending" : "offline",
@@ -842,6 +861,7 @@ export function createSyncEngine({
   }
 
   return {
+    provider: "supabase",
     init,
     destroy,
     loadConfig,

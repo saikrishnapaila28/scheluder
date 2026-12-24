@@ -8601,7 +8601,8 @@ button:active {
 }
 .syncPill.offline,
 .syncPill.error,
-.syncPill.auth_expired {
+.syncPill.auth_expired,
+.syncPill.quota_exceeded {
   color: #ff9eb0;
   border-color: #ff9eb055;
   background: #ff9eb01c;
@@ -8622,7 +8623,8 @@ button:active {
 }
 [data-mode="day"] .syncPill.offline,
 [data-mode="day"] .syncPill.error,
-[data-mode="day"] .syncPill.auth_expired {
+[data-mode="day"] .syncPill.auth_expired,
+[data-mode="day"] .syncPill.quota_exceeded {
   color: #9e223d;
   background: rgba(186, 40, 68, 0.12);
 }
@@ -8672,7 +8674,9 @@ button:active {
 .rail .avatar[data-sync="synced"]::after,
 .rail .avatar[data-sync="pending"]::after,
 .rail .avatar[data-sync="offline"]::after,
-.rail .avatar[data-sync="error"]::after {
+.rail .avatar[data-sync="error"]::after,
+.rail .avatar[data-sync="auth_expired"]::after,
+.rail .avatar[data-sync="quota_exceeded"]::after {
   content: "";
   position: absolute;
   right: 2px;
@@ -8689,6 +8693,34 @@ button:active {
   background: #f6cf92;
 }
 .rail .avatar[data-sync="offline"]::after,
-.rail .avatar[data-sync="error"]::after {
+.rail .avatar[data-sync="error"]::after,
+.rail .avatar[data-sync="auth_expired"]::after,
+.rail .avatar[data-sync="quota_exceeded"]::after {
   background: #ff8da2;
+}
+.driveManageDialog strong {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 600;
+}
+.driveManageList {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.driveManageList h4 {
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.driveSnapRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  font-size: 0.86rem;
 }

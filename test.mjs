@@ -23,6 +23,7 @@ import {
   mergePlannerStates,
   applyRemoteChangeToState,
 } from "./dist/model.js";
+import { gzipJson, gunzipJson } from "./dist/sync-gdrive.js";
 const day = "2026-12-23";
 assert.deepEqual(interpret("dentist Friday 3pm", day), {
   kind: "task",
@@ -255,5 +256,14 @@ const conflictRes = applyRemoteChangeToState(
 assert.equal(conflictRes.conflicts.length, 1);
 assert.equal(conflictRes.state.days[day].note.includes("Remote device line"), true);
 assert.equal(conflictRes.state.days[day].note.includes("Local offline line"), true);
+
+// Phase 5 Google Drive gzip compression round-trip check
+const gzSample = { formatVersion: 1, lamport: 7, ops: [{ opId: "op1", entity: "tasks", recordId: "t1", fields: { title: "Koi pond tea" } }] };
+const compressed = await gzipJson(gzSample);
+assert.equal(compressed.gzipped, true);
+assert.equal(compressed.bytes[0], 0x1f);
+assert.equal(compressed.bytes[1], 0x8b);
+const decompressed = await gunzipJson(compressed.bytes.buffer, true);
+assert.deepEqual(decompressed, gzSample);
 
 console.log("All schema, tracker, timer, sync & model checks passed.");

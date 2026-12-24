@@ -15,6 +15,7 @@ test.describe("Phase 3: Local-First Sync, Multi-Account RLS Isolation, Offline O
   });
 
   async function configureEndpointAndSignUp(page, email, password, mergeChoice = "merge") {
+    await page.waitForFunction(() => Boolean(window.__daybloom?.sync));
     // Configure test sync backend via separate developer dialog (never exposed inside normal Account UI)
     await page.evaluate(
       async ({ url, key }) => {
@@ -46,6 +47,7 @@ test.describe("Phase 3: Local-First Sync, Multi-Account RLS Isolation, Offline O
   }
 
   async function configureEndpointAndSignIn(page, email, password, mergeChoice = "cloud") {
+    await page.waitForFunction(() => Boolean(window.__daybloom?.sync));
     await page.evaluate(
       async ({ url, key }) => {
         await window.__daybloom.sync.saveRuntimeConfig({ supabaseUrl: url, supabaseAnonKey: key });

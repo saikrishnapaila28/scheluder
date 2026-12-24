@@ -13,6 +13,7 @@ import { draw } from "./assets/vendor.js";
 import { createStore } from "./store.js";
 import { createAudioManager } from "./audio.js";
 import { createSyncEngine } from "./sync.js";
+import { createGoogleDriveSyncEngine } from "./sync-gdrive.js";
 import { MANUAL_TOPICS } from "./manual.js";
 import {
   SCHEMA_VERSION,
@@ -442,8 +443,45 @@ function promptSyncMergeChoice(summary, email) {
   });
 }
 
+async function canActivateSyncProvider(provider) {
+  const current = await store.getGlobalMeta("syncProvider");
+  if (current && current !== provider) {
+    const label = current === "gdrive" ? "Google Drive" : "Cloud account";
+    return {
+      ok: false,
+      error: `Already connected to ${label}. Sign out first to switch sync provider.`,
+    };
+  }
+  return { ok: true };
+}
+
+async function onSyncProviderActivated(provider) {
+  await store.setGlobalMeta("syncProvider", provider);
+}
+
+async function onSyncProviderDeactivated(provider) {
+  const current = await store.getGlobalMeta("syncProvider");
+  if (current === provider) {
+    await store.setGlobalMeta("syncProvider", null);
+  }
+}
+
+function getActiveSyncEngine() {
+  if (gdriveSync?.getSession?.()?.userId) return gdriveSync;
+  if (sync?.getSession?.()?.userId) return sync;
+  const gCfg = gdriveSync?.getConfig?.();
+  const sCfg = sync?.getConfig?.();
+  const pref = (typeof window !== "undefined" && window.__DAYBLOOM_CONFIG__?.syncProvider) || "auto";
+  if (pref === "gdrive" && gCfg) return gdriveSync;
+  if (pref === "supabase" && sCfg) return sync;
+  if (gCfg && !sCfg) return gdriveSync;
+  if (sCfg) return sync;
+  return gCfg ? gdriveSync : sync;
+}
+
 function updateRailSyncBadge() {
-  const st = sync?.getStatus?.();
+  const eng = getActiveSyncEngine();
+  const st = eng?.getStatus?.();
   const avatarBtn = $(".rail .avatar");
   if (!avatarBtn || !st) return;
   avatarBtn.dataset.sync = st.mode || "local";
@@ -481,6 +519,29 @@ const sync = createSyncEngine({
     if (!modal.open || $(".accountSyncBox")) render();
   },
   promptMergeChoice: promptSyncMergeChoice,
+  canActivateProvider: canActivateSyncProvider,
+  onProviderActivated: onSyncProviderActivated,
+  onProviderDeactivated: onSyncProviderDeactivated,
+});
+
+const gdriveSync = createGoogleDriveSyncEngine({
+  store,
+  summarizeLocalData: summarizeLocalDataForMerge,
+  mergeStates: mergePlannerStates,
+  notify,
+  onStatusChange: () => {
+    updateRailSyncBadge();
+    if (modal.open && $(".accountSyncBox")) updateSyncSettingsUi();
+  },
+  onStatePulled: (nextState) => {
+    state = nextState;
+    applyMode();
+    if (!modal.open || $(".accountSyncBox")) render();
+  },
+  promptMergeChoice: promptSyncMergeChoice,
+  canActivateProvider: canActivateSyncProvider,
+  onProviderActivated: onSyncProviderActivated,
+  onProviderDeactivated: onSyncProviderDeactivated,
 });
 
 if (typeof document !== "undefined") {
@@ -498,7 +559,7 @@ function mutateState(label, mutatorFn, opts = {}) {
   });
   state = store.getState();
   promise.then((res) => {
-    if (res?.ok && !opts.silentSync) sync?.scheduleSync?.();
+    if (res?.ok && !opts.silentSync) getActiveSyncEngine()?.scheduleSync?.();
   });
   return promise;
 }
@@ -4404,12 +4465,22 @@ function syncModeLabel(st) {
     case "pending":
       return `${st.pendingCount || 1} pending`;
     case "auth_expired":
-      return "Sign-in needed";
+      return "Reconnect needed";
+    case "quota_exceeded":
+      return "Storage full";
     case "error":
       return "Retrying";
     default:
       return "Local only";
   }
+}
+
+function formatBytes(bytes) {
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(b / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
 function isDevConfigMode() {
@@ -4421,38 +4492,59 @@ function isDevConfigMode() {
 }
 
 function openDevServerConfig() {
-  const cfg = sync.getConfig();
+  const sCfg = sync.getConfig();
+  const gCfg = gdriveSync.getConfig();
   open(
     "Developer sync server",
     `<div class="syncSetupFields">
-      <label>Project URL<input id="syncUrlInput" type="url" value="${esc(cfg?.supabaseUrl || "")}" placeholder="https://your-project.supabase.co" autocomplete="off"></label>
-      <label>Publishable key<input id="syncKeyInput" type="text" value="${esc(cfg?.supabaseAnonKey || "")}" placeholder="sb_publishable_..." autocomplete="off"></label>
+      <p class="muted">Configure one authoritative provider for testing.</p>
+      <label>Supabase Project URL<input id="syncUrlInput" type="url" value="${esc(sCfg?.supabaseUrl || "")}" placeholder="https://your-project.supabase.co" autocomplete="off"></label>
+      <label>Supabase Publishable key<input id="syncKeyInput" type="text" value="${esc(sCfg?.supabaseAnonKey || "")}" placeholder="sb_publishable_..." autocomplete="off"></label>
+      <label>Google OAuth Web Client ID (Drive appDataFolder)<input id="gdriveClientIdInput" type="text" value="${esc(gCfg?.googleClientId || "")}" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off"></label>
       <p class="formError" id="syncFormError" hidden role="alert"></p>
     </div>`,
     async () => {
-      const res = await sync.saveRuntimeConfig({
-        supabaseUrl: $("#syncUrlInput")?.value || "",
-        supabaseAnonKey: $("#syncKeyInput")?.value || "",
-      });
-      if (!res.ok) {
-        const err = $("#syncFormError");
-        if (err) {
-          err.hidden = false;
-          err.textContent = res.error;
+      const sUrl = ($("#syncUrlInput")?.value || "").trim();
+      const sKey = ($("#syncKeyInput")?.value || "").trim();
+      const gCid = ($("#gdriveClientIdInput")?.value || "").trim();
+      if (sUrl || sKey) {
+        const res = await sync.saveRuntimeConfig({ supabaseUrl: sUrl, supabaseAnonKey: sKey });
+        if (!res.ok) {
+          const err = $("#syncFormError");
+          if (err) {
+            err.hidden = false;
+            err.textContent = res.error;
+          }
+          return;
         }
-        return;
+      } else {
+        await sync.saveRuntimeConfig({ supabaseUrl: "", supabaseAnonKey: "" });
+      }
+      if (gCid) {
+        const gRes = await gdriveSync.saveRuntimeConfig({ googleClientId: gCid });
+        if (!gRes.ok) {
+          const err = $("#syncFormError");
+          if (err) {
+            err.hidden = false;
+            err.textContent = gRes.error;
+          }
+          return;
+        }
+      } else {
+        await gdriveSync.saveRuntimeConfig(null);
       }
       modal.close();
-      notify(res.cleared ? "Sync server disconnected" : "Sync server saved");
+      notify("Sync settings updated");
       settings();
     },
     {
       className: "devSyncDialog",
-      footer: `<div class="actions">${cfg ? `<button type="button" class="textbutton" id="syncClearConfigBtn">Disconnect</button>` : ""}${btn("close", "Cancel", "Cancel", "soft")}<button type="submit" class="primary" id="syncSaveConfigBtn">Save</button></div>`,
+      footer: `<div class="actions">${sCfg || gCfg ? `<button type="button" class="textbutton" id="syncClearConfigBtn">Disconnect</button>` : ""}${btn("close", "Cancel", "Cancel", "soft")}<button type="submit" class="primary" id="syncSaveConfigBtn">Save</button></div>`,
     },
   );
   $("#syncClearConfigBtn")?.addEventListener("click", async () => {
     await sync.saveRuntimeConfig({ supabaseUrl: "", supabaseAnonKey: "" });
+    await gdriveSync.saveRuntimeConfig(null);
     modal.close();
     notify("Sync server disconnected");
     settings();
@@ -4460,8 +4552,10 @@ function openDevServerConfig() {
 }
 
 function renderAccountSyncSection() {
-  const st = sync.getStatus();
-  const cfg = sync.getConfig();
+  const eng = getActiveSyncEngine();
+  const isGdrive = eng === gdriveSync;
+  const st = eng.getStatus();
+  const cfg = eng.getConfig();
   const signedIn = Boolean(st.userId);
   const statusBadge = `<span class="syncPill ${esc(st.mode || "local")}">${esc(syncModeLabel(st))}</span>`;
 
@@ -4469,17 +4563,24 @@ function renderAccountSyncSection() {
     const lastSyncText = st.lastSyncAt
       ? `Synced ${new Date(st.lastSyncAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
       : "Sync pending";
+    const sizeText = isGdrive && st.storageBytes ? ` · ${formatBytes(st.storageBytes)} in Drive` : "";
     const conflictsHtml =
       st.conflicts && st.conflicts.length
         ? `<p class="syncConflictNote">${icon("circle-alert")}${st.conflicts.length} edit merged safely.</p>`
         : "";
+    const primaryAction =
+      isGdrive && st.mode === "auth_expired"
+        ? `<button type="button" class="primary" id="gdriveReconnectBtn">${icon("refresh-cw")}Reconnect Google Drive</button>`
+        : cfg
+          ? `<button type="button" class="soft" id="syncNowBtn">${icon("refresh-cw")}Sync now</button>`
+          : "";
     return `<section class="settingsSec accountSyncBox">
-      <div class="row"><h3>${icon("user")}Account</h3>${statusBadge}</div>
-      <p class="syncIdentity"><strong>${esc(st.email || st.userId)}</strong> · <span>${esc(lastSyncText)}</span>${st.pendingCount ? ` · <strong>${st.pendingCount} queued</strong>` : ""}</p>
+      <div class="row"><h3>${icon("user")}Account${isGdrive ? " · Google Drive" : ""}</h3>${statusBadge}</div>
+      <p class="syncIdentity"><strong>${esc(st.email || st.userId)}</strong> · <span>${esc(lastSyncText)}${esc(sizeText)}</span>${st.pendingCount ? ` · <strong>${st.pendingCount} queued</strong>` : ""}</p>
       ${st.lastError ? `<p class="formError" role="alert">${esc(st.lastError)}</p>` : ""}
       ${conflictsHtml}
       <div class="inline">
-        ${cfg ? `<button type="button" class="soft" id="syncNowBtn">${icon("refresh-cw")}Sync now</button>` : ""}
+        ${primaryAction}
         <button type="button" class="soft" id="syncSignOutBtn">Sign out</button>
         <button type="button" class="textbutton" id="syncDeleteCloudBtn">Manage data</button>
       </div>
@@ -4490,6 +4591,17 @@ function renderAccountSyncSection() {
     return `<section class="settingsSec accountSyncBox">
       <div class="row"><h3>${icon("user")}Account</h3>${statusBadge}</div>
       <p class="muted">Sync isn’t enabled here. Your planner stays private on this device.</p>
+    </section>`;
+  }
+
+  if (isGdrive) {
+    return `<section class="settingsSec accountSyncBox">
+      <div class="row"><h3>${icon("user")}Account</h3>${statusBadge}</div>
+      <p class="muted">Store your encrypted-in-transit planner privately inside your own Google Drive.</p>
+      <div class="syncAuthFields">
+        <button type="button" class="soft syncGoogleBtn" id="gdriveSignInBtn">${icon("globe")}Continue with Google Drive</button>
+      </div>
+      <p class="formError" id="syncFormError" hidden role="alert"></p>
     </section>`;
   }
 
@@ -4530,12 +4642,26 @@ function renderInstallPwaSection() {
 }
 
 function bindAccountSyncEvents() {
+  const eng = getActiveSyncEngine();
+  const isGdrive = eng === gdriveSync;
   const errEl = $("#syncFormError");
   const showErr = (msg) => {
     if (!errEl) return;
     errEl.hidden = !msg;
     errEl.textContent = msg || "";
   };
+  $("#gdriveSignInBtn")?.addEventListener("click", async () => {
+    showErr("");
+    const res = await gdriveSync.signIn();
+    if (!res.ok && !res.cancelled) return showErr(res.error);
+    if (res.ok && modal.open && $(".accountSyncBox")) updateSyncSettingsUi();
+  });
+  $("#gdriveReconnectBtn")?.addEventListener("click", async () => {
+    const res = await gdriveSync.reconnect();
+    if (!res.ok && res.error) notify(res.error);
+    else if (res.ok) notify("Google Drive reconnected & synced");
+    if (modal.open && $(".accountSyncBox")) updateSyncSettingsUi();
+  });
   $("#syncSignInBtn")?.addEventListener("click", async () => {
     const email = $("#syncEmailInput")?.value || "";
     const pass = $("#syncPassInput")?.value || "";
@@ -4568,13 +4694,13 @@ function bindAccountSyncEvents() {
     if (!res.ok) showErr(res.error);
   });
   $("#syncNowBtn")?.addEventListener("click", async () => {
-    const res = await sync.syncNow();
+    const res = await eng.syncNow();
     if (!res.ok && res.error) notify(res.error);
     else if (res.ok) notify("Synced");
     updateSyncSettingsUi();
   });
   $("#syncSignOutBtn")?.addEventListener("click", async () => {
-    const res = await sync.signOut({ discardPending: false });
+    const res = await eng.signOut({ discardPending: false });
     if (res.needsConfirm) {
       open(
         "Unsynced changes pending",
@@ -4583,13 +4709,68 @@ function bindAccountSyncEvents() {
       );
       $("#confirmForceSignOut")?.addEventListener("click", async () => {
         modal.close();
-        await sync.signOut({ discardPending: true });
+        await eng.signOut({ discardPending: true });
       });
       return;
     }
     if (modal.open && $(".accountSyncBox")) updateSyncSettingsUi();
   });
-  $("#syncDeleteCloudBtn")?.addEventListener("click", () => {
+  $("#syncDeleteCloudBtn")?.addEventListener("click", async () => {
+    if (isGdrive) {
+      let summary = null;
+      try {
+        summary = await gdriveSync.getStorageSummary();
+      } catch {}
+      const quotaLine =
+        summary?.driveQuota?.limit && Number(summary.driveQuota.limit) > 0
+          ? `<p class="muted">Google Drive usage: <strong>${formatBytes(summary.driveQuota.usage)}</strong> of <strong>${formatBytes(summary.driveQuota.limit)}</strong></p>`
+          : "";
+      const snapsHtml =
+        summary?.snapshots?.length
+          ? `<div class="driveManageList"><h4>Recoverable snapshots</h4>${summary.snapshots
+              .map(
+                (s) =>
+                  `<div class="driveSnapRow"><span>Snapshot v${s.lamport} · ${formatBytes(s.size)}</span><button type="button" class="soft" data-recover-snap="${esc(s.id)}">Restore</button></div>`,
+              )
+              .join("")}</div>`
+          : `<p class="muted">No compacted snapshots yet.</p>`;
+      open(
+        "Manage Google Drive data",
+        `<p>Daybloom storage: <strong>${summary?.ok ? formatBytes(summary.totalBytes) : "Unavailable offline"}</strong>${summary?.ok ? ` (${summary.snapshotCount} snapshot${summary.snapshotCount === 1 ? "" : "s"}, ${summary.opLogCount} log${summary.opLogCount === 1 ? "" : "s"}, ${summary.photoCount} photo${summary.photoCount === 1 ? "" : "s"})` : ""}.</p>` +
+          quotaLine +
+          snapsHtml +
+          `<div class="actions">${btn("close", "Close", "Close", "soft")}<button type="button" class="soft" id="gdriveCompactBtn">Compact now</button><button type="button" class="soft danger" id="confirmDeleteCloud">Delete cloud copy</button></div>`,
+        null,
+        { className: "driveManageDialog" },
+      );
+      modal.querySelectorAll("[data-recover-snap]").forEach((b) => {
+        b.addEventListener("click", async () => {
+          const r = await gdriveSync.recoverSnapshot(b.dataset.recoverSnap);
+          if (!r.ok) return notify(r.error || "Could not restore snapshot");
+          modal.close();
+          notify(`Restored snapshot v${r.lamport}`);
+          render();
+        });
+      });
+      $("#gdriveCompactBtn")?.addEventListener("click", async () => {
+        try {
+          const r = await gdriveSync.compactNow();
+          if (r.ok) {
+            modal.close();
+            notify(`Compacted to snapshot v${r.lamport}`);
+          } else notify(r.error || "Compaction failed");
+        } catch (err) {
+          notify(err?.message || "Compaction failed");
+        }
+      });
+      $("#confirmDeleteCloud")?.addEventListener("click", async () => {
+        modal.close();
+        const res = await gdriveSync.deleteAllCloudData();
+        if (!res.ok) notify(res.error);
+      });
+      return;
+    }
+
     open(
       "Manage synced data",
       `<p>Deleting your cloud copy permanently removes synced entries for this account and signs you out here. Export a backup first if you want a local file.</p>` +
@@ -5870,7 +6051,7 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-await sync.init();
+await Promise.all([sync.init(), gdriveSync.init()]);
 state = store.getState();
 await reconcilePomo();
 applyMode();
@@ -5878,7 +6059,14 @@ render();
 updateRailSyncBadge();
 
 if (typeof window !== "undefined") {
-  window.__daybloom = { store, sync, getState: () => state, openDevServerConfig };
+  window.__daybloom = {
+    store,
+    sync,
+    gdriveSync,
+    getActiveSync: getActiveSyncEngine,
+    getState: () => state,
+    openDevServerConfig,
+  };
 }
 
 if ("serviceWorker" in navigator) {
