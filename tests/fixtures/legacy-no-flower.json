@@ -1,0 +1,62 @@
+{
+  "profile": "Fixture Legacy",
+  "theme": "plum",
+  "budget": 15000,
+  "tasks": [
+    {
+      "id": "leg-t1",
+      "title": "Morning stretch",
+      "day": "2026-12-24",
+      "time": "08:00",
+      "minutes": 30,
+      "done": false
+    }
+  ],
+  "habits": [
+    {
+      "id": "leg-h1",
+      "title": "Evening walk",
+      "days": ["2026-12-22", "2026-12-23"]
+    }
+  ],
+  "days": {
+    "2026-12-24": {
+      "water": 4,
+      "sleep": 7.5,
+      "mood": 3,
+      "note": "Steady progress."
+    }
+  },
+  "books": [
+    {
+      "id": "leg-b1",
+      "title": "The Dispossessed",
+      "page": 84,
+      "total": 387
+    }
+  ],
+  "expenses": [
+    {
+      "id": "leg-e1",
+      "title": "Tea & fruit",
+      "amount": 120,
+      "currency": "INR",
+      "day": "2026-12-24"
+    }
+  ],
+  "goals": [
+    {
+      "id": "leg-g1",
+      "title": "Learn classical guitar",
+      "step": "Practice 15m daily",
+      "photo": ""
+    }
+  ],
+  "reset": {
+    "2026-12-21": {
+      "q0": "Finished week backlog",
+      "q1": "Deep cleanup",
+      "q2": "Consistent sleep"
+    }
+  }
+}

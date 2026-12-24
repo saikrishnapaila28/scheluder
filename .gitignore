@@ -4,3 +4,7 @@ node_modules/
 .vercel/
 .DS_Store
 Thumbs.db
+test-results/
+playwright-report/
+*.zip
+

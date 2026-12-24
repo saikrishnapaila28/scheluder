@@ -1,0 +1,80 @@
+{
+  "profile": "Fixture Current",
+  "theme": "plum",
+  "scene": "pond",
+  "daylight": false,
+  "breathQuote": "Quiet water reflects clearly.",
+  "weekMode": "agenda",
+  "snap15": true,
+  "visionMode": "collage",
+  "forecast": { "minutes": 45, "pages": 25 },
+  "budget": 20000,
+  "tasks": [
+    {
+      "id": "cur-t1",
+      "title": "Review quarterly plan",
+      "day": "2026-12-24",
+      "time": "10:00",
+      "minutes": 45,
+      "done": false,
+      "priority": "high"
+    }
+  ],
+  "habits": [
+    {
+      "id": "cur-h1",
+      "title": "Movement",
+      "icon": "dumbbell",
+      "flower": 0,
+      "days": ["2026-12-23", "2026-12-24"]
+    }
+  ],
+  "days": {
+    "2026-12-24": {
+      "water": 8,
+      "sleep": 8,
+      "mood": 4,
+      "tags": ["Calm", "Focused"],
+      "note": "Focused day",
+      "breath": 2,
+      "pomodoros": 2
+    }
+  },
+  "books": [
+    {
+      "id": "cur-b1",
+      "title": "Atomic Habits",
+      "author": "James Clear",
+      "page": 160,
+      "total": 320,
+      "rating": 5,
+      "note": "Systems over goals.",
+      "color": 2
+    }
+  ],
+  "expenses": [
+    {
+      "id": "cur-e1",
+      "title": "Bookstore",
+      "amount": 450,
+      "currency": "INR",
+      "day": "2026-12-24"
+    }
+  ],
+  "goals": [
+    {
+      "id": "cur-g1",
+      "title": "Run half marathon",
+      "why": "Endurance & calm focus",
+      "category": "Health & Body",
+      "year": "2026",
+      "step": "10K steady run",
+      "milestones": [
+        { "text": "10K steady run", "done": true },
+        { "text": "15K weekend long run", "done": false }
+      ],
+      "photo": ""
+    }
+  ],
+  "reset": {}
+}
