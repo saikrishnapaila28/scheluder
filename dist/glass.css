@@ -1006,6 +1006,57 @@ h1 {
 }
 
 /* Dashboard Board & Luminous Reactive Habit Cards */
+.mobileWidgetRow {
+  display: none;
+}
+
+#glassSpotHost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 3;
+  opacity: 0;
+  transition: opacity 0.12s ease-out;
+  will-change: transform, opacity;
+}
+.glassSpotOrb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 260px;
+  height: 260px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(218, 198, 255, 0.08) 42%,
+    transparent 72%
+  );
+  pointer-events: none;
+  will-change: transform;
+}
+[data-mode="day"] .glassSpotOrb {
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.38) 0%,
+    rgba(235, 255, 240, 0.14) 44%,
+    transparent 72%
+  );
+}
+@media (hover: none), (pointer: coarse) {
+  #glassSpotHost {
+    display: none !important;
+  }
+  .tile:active,
+  .card:active {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.38),
+      0 8px 24px rgba(10, 6, 24, 0.35);
+  }
+}
+
 .board {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -1023,6 +1074,14 @@ h1 {
 }
 .board > .tracker {
   grid-column: span 8;
+}
+@media (min-width: 901px) {
+  .board > .moods,
+  .board > .reading,
+  .board > .moneyCard,
+  .board > .breathingCard {
+    grid-column: span 6;
+  }
 }
 .board .row p {
   margin: 5px 0 0;
@@ -3684,7 +3743,8 @@ progress {
     font-size: 0.75rem;
   }
   #toast {
-    bottom: 84px;
+    bottom: calc(88px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 24px);
   }
   .schedDays {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -3693,105 +3753,201 @@ progress {
 
 @media (max-width: 600px) {
   .hero.pond:not(.minihero) {
-    height: clamp(338px, 85vw, 412px);
+    height: clamp(196px, 51vw, 232px);
     background: #041a30;
   }
   .hero.pond.daylight:not(.minihero) {
     background: linear-gradient(180deg, #cfe3b6 0%, #9ac79b 55%, #73ae87 100%);
   }
   .hero.pond:not(.minihero) .art {
-    background-size: max(145%, 545px) auto;
-    background-position: 81% bottom;
+    background-size: max(124%, 440px) auto;
+    background-position: 86% 78%;
     background-repeat: no-repeat;
     mask-image: linear-gradient(
-      transparent 43%,
-      #00000080 55%,
-      #000 68%
+      90deg,
+      rgba(0, 0, 0, 0.56) 0%,
+      rgba(0, 0, 0, 0.85) 36%,
+      #000 58%
     );
     -webkit-mask-image: linear-gradient(
-      transparent 43%,
-      #00000080 55%,
-      #000 68%
+      90deg,
+      rgba(0, 0, 0, 0.56) 0%,
+      rgba(0, 0, 0, 0.85) 36%,
+      #000 58%
     );
   }
   .hero.pond .greeting {
     top: 12px;
-    left: 15px;
-    width: calc(100% - 30px);
-    max-width: calc(100% - 30px);
+    left: 14px;
+    width: calc(100% - 148px);
+    max-width: calc(100% - 148px);
   }
   .hero .greeting h1 {
-    font-size: clamp(1.86rem, 7.6vw, 2.55rem);
+    font-size: clamp(1.62rem, 6.2vw, 2.05rem);
+    line-height: 1.06;
   }
   .hero .dateline {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 4px;
-    margin-top: 2px;
-    font-size: clamp(0.71rem, 3.25vw, 0.89rem);
+    margin-top: 3px;
+    font-size: clamp(0.7rem, 3vw, 0.84rem);
   }
   .hero .dateline .backtoday {
-    position: absolute;
-    left: 0;
-    top: calc(100% + 10px);
+    position: static;
+    padding: 2px 8px;
   }
-  .hero.pond:not(.minihero):has(.backtoday) .stats {
-    display: none;
-  }
-  .hero.pond .sceneTools {
-    top: 76px;
+  .hero.pond .sceneTools,
+  .hero.meadow .sceneTools {
+    top: 12px;
     right: 12px;
   }
   .hero .switches {
     gap: 4px;
   }
   .hero .toggle {
-    width: 29px;
-    height: 29px;
-    min-height: 29px;
+    width: 30px;
+    height: 30px;
+    min-height: 30px;
   }
   .hero .toggle.palette,
   .hero .msettings {
-    width: 35px;
-    height: 35px;
+    width: 36px;
+    height: 36px;
   }
   .hero .toggle svg {
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
   }
   .segment {
     padding: 2px;
     gap: 0;
   }
-  .hero.pond:not(.minihero) .stats {
-    display: flex;
-    position: absolute;
-    right: calc(100% + 7px);
-    top: 0;
-    white-space: nowrap;
-    font-size: 0.74rem;
-    gap: 7px;
-    padding: 3px 8px;
-  }
-  .hero.pond .stat {
-    font-size: 0.72rem;
-    gap: 3px;
-    min-height: 26px;
-  }
-  .stat svg {
-    width: 14px;
-    height: 14px;
+  .hero:not(.minihero) .stats {
+    display: none;
   }
   .hero.pond .cord {
-    width: 94%;
-    height: 9.5%;
-    top: 38.5%;
+    width: 52%;
+    height: 44px;
+    top: auto;
+    bottom: 42px;
     left: 3%;
   }
   .cord .hang {
-    width: 37px;
+    width: 34px;
+    height: 38px;
   }
   .hero.pond .cord .jewel {
-    --size: 21px;
+    --size: 19px;
+  }
+  /* Keep compact dashboard phone UX scannable while exposing rich details on tap */
+  .board {
+    gap: 10px;
+  }
+  .board > .tracker {
+    order: 1;
+  }
+  .board > .tasks {
+    order: 2;
+  }
+  .board > .pomoCard {
+    order: 3;
+  }
+  .board > .water {
+    order: 4;
+  }
+  .board > .sleep {
+    order: 5;
+  }
+  .board > .moods {
+    order: 6;
+  }
+  .board > .reading {
+    order: 7;
+  }
+  .board > .moneyCard {
+    order: 8;
+  }
+  .board > .breathingCard {
+    order: 9;
+  }
+  .mobileWidgetRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 8px;
+  }
+  .mwOpen {
+    flex: 1;
+    min-height: 44px;
+    padding: 8px 12px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid var(--line);
+    justify-content: flex-start;
+    text-align: left;
+    gap: 10px;
+  }
+  [data-mode="day"] .mwOpen {
+    background: rgba(255, 255, 255, 0.56);
+  }
+  .mwOpen strong {
+    display: block;
+    font-size: 0.92rem;
+    line-height: 1.2;
+  }
+  .mwOpen small {
+    display: block;
+    font-size: 0.74rem;
+    opacity: 0.76;
+  }
+  .mwQuick {
+    min-height: 44px;
+    padding: 8px 14px;
+    flex: none;
+  }
+  .board > .water > .well,
+  .board > .water > .pourrow,
+  .board > .sleep > .night,
+  .board > .sleep > .sleepweek,
+  .board > .moods > .faces,
+  .board > .moods > .moodTags,
+  .board > .moods > .noteline {
+    display: none;
+  }
+  .board .tiles {
+    margin-top: 10px;
+    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .board .tiles .tile {
+    min-height: 92px;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 14px;
+  }
+  .board .tiles .tileEdit {
+    width: 30px;
+    height: 30px;
+    top: 6px;
+    right: 6px;
+  }
+  .board .reading .bookCardRow,
+  .board .reading .soft {
+    min-height: 44px;
+  }
+  .dailySummary {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+  .agendaHeader {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .agendaActions button,
+  .manageBtns button,
+  .rail .quick {
+    min-height: 40px;
   }
   /* On mobile, place tooltip ABOVE the floating light so it never covers the koi below */
   .tip {
@@ -3814,17 +3970,6 @@ progress {
   .hero.pond.minihero .greeting {
     top: 12px;
   }
-  .board .tiles {
-    margin-top: 13px;
-    gap: 8px;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .board .tiles .tile {
-    min-height: 108px;
-    gap: 9px;
-    padding: 11px;
-    border-radius: 14px;
-  }
   .board .tiles .tile.another:last-child {
     grid-column: span 1;
     flex-direction: column;
@@ -3844,19 +3989,19 @@ progress {
   }
   .board .tile .jewel {
     top: auto;
-    bottom: 11px;
-    right: 11px;
-    --size: 20px;
+    bottom: 9px;
+    right: 9px;
+    --size: 19px;
   }
   .caption {
     max-width: 100%;
     font-size: 0.87rem;
   }
   .caption small {
-    font-size: 0.78rem;
+    font-size: 0.77rem;
   }
   .board .card {
-    padding: 14px;
+    padding: 13px 14px;
   }
   .minis {
     gap: 5px;
@@ -3864,17 +4009,23 @@ progress {
   .minis .jewel {
     --size: 9px;
   }
+  .minisMeadow {
+    gap: 2px;
+  }
+  .minisMeadow .miniBloom {
+    width: 11px;
+    height: 15px;
+  }
+  .manageHabitsBtn {
+    padding: 5px 10px;
+    font-size: 0.78rem;
+  }
+  .hero.meadow:not(.minihero) .celestialWheel {
+    left: 58%;
+    top: 59%;
+  }
   .board > .card:not(.tracker) {
     grid-column: span 12;
-  }
-  .board .water .glass svg {
-    height: 185px;
-  }
-  .water .glass {
-    width: 80%;
-  }
-  .moods {
-    min-height: 215px;
   }
   .modeSwitch {
     width: 100%;
@@ -3885,6 +4036,36 @@ progress {
     padding: 6px 8px;
     font-size: 0.84rem;
   }
+}
+
+.tgDropHover {
+  outline: 2px dashed var(--accent);
+  outline-offset: -3px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent) !important;
+}
+.resetDraftBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  margin: 8px 0 12px;
+  font-size: 0.84rem;
+}
+.waterSheet,
+.sleepSheet {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.waterSheet .well,
+.sleepSheet .night,
+.sleepSheet .sleepweek {
+  width: 100%;
 }
 
 @media (max-width: 370px) {
@@ -6518,30 +6699,30 @@ html.customCursor[data-scene="meadow"][data-mode="day"] :is(button, a, label, [r
 }
 @media (max-width: 600px) {
   .hero.meadow:not(.minihero) {
-    height: clamp(326px, 82vw, 392px);
+    height: clamp(204px, 53vw, 236px);
   }
   .hero.meadow .art {
-    background-position: 76% 68%;
+    background-position: 82% 70%;
   }
   .hero.meadow .greeting {
     top: 12px;
-    left: 15px;
-    width: calc(100% - 30px);
-    max-width: calc(100% - 30px);
+    left: 14px;
+    width: calc(100% - 148px);
+    max-width: calc(100% - 148px);
   }
   .hero.meadow .sceneTools {
-    top: 76px;
+    top: 12px;
     right: 12px;
   }
   .meadowGarden {
     left: 2.5%;
-    width: 70%;
-    height: 44%;
-    bottom: 0;
+    width: 60%;
+    height: 46%;
+    bottom: 26px;
   }
   .meadowPlant {
-    width: 38px;
-    height: 76px;
+    width: 34px;
+    height: 66px;
   }
   .board .tile .tileBloom {
     right: 7%;
@@ -7652,6 +7833,8 @@ button:active {
   gap: 6px;
   display: inline-flex;
   align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .manageHabitsBtn svg {
   width: 14px;

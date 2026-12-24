@@ -141,7 +141,7 @@ test.describe("Phase 0: Data safety, migration, cross-tab concurrency, and scope
 
     await expect(page.locator("#toast")).toContainText("newer than this app");
     await expect(page.locator("dialog")).not.toContainText("Restore backup?");
-    await page.locator("dialog [data-do='close']").click();
+    await page.locator("dialog [data-do='close']").first().click();
     await expect(page.locator(".tasks")).toContainText("Keep me safe");
   });
 

@@ -866,6 +866,7 @@ export function hydrateState(raw, fallbackDay = key(new Date())) {
     weekMode: ["compact", "grid", "agenda"].includes(raw.weekMode)
       ? raw.weekMode
       : "compact",
+    weekModeChosen: Boolean(raw.weekModeChosen),
     snap15: raw.snap15 !== false,
     visionMode: ["goals", "collage", "board"].includes(raw.visionMode)
       ? raw.visionMode
@@ -914,6 +915,7 @@ export function seed(day) {
     daylight: false,
     scene: "pond",
     weekMode: "compact",
+    weekModeChosen: false,
     snap15: true,
     visionMode: "goals",
     breathQuote: "",

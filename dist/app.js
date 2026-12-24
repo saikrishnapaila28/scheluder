@@ -506,17 +506,28 @@ async function performUndo() {
 }
 
 let toastPinned = false;
+const toastQueue = [];
+let toastActive = false;
+
 function scheduleToastHide(ms) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    if (!toastPinned) $("#toast").classList.remove("visible");
+    if (!toastPinned) {
+      $("#toast").classList.remove("visible");
+      toastActive = false;
+      if (toastQueue.length) {
+        const next = toastQueue.shift();
+        setTimeout(() => showToastNow(next.s, next.opts), 140);
+      }
+    }
   }, ms);
 }
 
-function notify(s, { undo = false } = {}) {
+function showToastNow(s, { undo = false } = {}) {
   const toast = $("#toast");
   (modal.open ? modal : document.body).append(toast);
   clearTimeout(toastTimer);
+  toastActive = true;
   toast.innerHTML =
     `<span class="toastMsg">${esc(s)}</span>` +
     (undo && undoStack.length
@@ -525,6 +536,16 @@ function notify(s, { undo = false } = {}) {
   toast.classList.toggle("hasUndo", Boolean(undo && undoStack.length));
   toast.classList.add("visible");
   scheduleToastHide(undo ? 5200 : 3200);
+}
+
+function notify(s, opts = {}) {
+  const isError = /error|failed|unable|could not|exceed|invalid|unavailable|blocked/i.test(String(s));
+  if (toastActive && !opts.undo && isError && toastQueue.length < 3) {
+    toastQueue.push({ s, opts });
+    return;
+  }
+  toastQueue.length = 0;
+  showToastNow(s, opts);
 }
 
 const toastEl = $("#toast");
@@ -774,10 +795,17 @@ const dateNav = () =>
 
 const light = () => state.daylight === true;
 const sceneKind = () => (state.scene === "meadow" ? "meadow" : "pond");
-const weekMode = () =>
-  ["compact", "grid", "agenda"].includes(state.weekMode)
+const weekMode = () => {
+  if (state.weekModeChosen && ["compact", "grid", "agenda"].includes(state.weekMode)) {
+    return state.weekMode;
+  }
+  if (typeof window !== "undefined" && window.innerWidth <= 600) {
+    return "agenda";
+  }
+  return ["compact", "grid", "agenda"].includes(state.weekMode)
     ? state.weekMode
     : "compact";
+};
 const snap15 = () => state.snap15 !== false;
 const DEFAULT_BREATH_QUOTE = "Be still like the pond; let the ripples settle.";
 
@@ -1087,6 +1115,37 @@ function render() {
   startScene();
   startPomoTicker();
   if (view === "week" && weekMode() === "grid") initTimeGrid();
+  if (view === "week" && weekMode() === "agenda") initAgendaSwipe();
+}
+
+function initAgendaSwipe() {
+  const listEl = $(".agendaList");
+  if (!listEl) return;
+  let sx = 0, sy = 0, tracking = false;
+  listEl.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length !== 1) return;
+      sx = e.touches[0].clientX;
+      sy = e.touches[0].clientY;
+      tracking = true;
+    },
+    { passive: true },
+  );
+  listEl.addEventListener(
+    "touchend",
+    (e) => {
+      if (!tracking || !e.changedTouches.length) return;
+      tracking = false;
+      const dx = e.changedTouches[0].clientX - sx;
+      const dy = e.changedTouches[0].clientY - sy;
+      if (Math.abs(dx) > 64 && Math.abs(dy) < 42) {
+        day = add(day, dx < 0 ? 1 : -1);
+        render();
+      }
+    },
+    { passive: true },
+  );
 }
 
 function sparkleTile(tile) {
@@ -1345,59 +1404,67 @@ function patchWaterInPlace(before, after) {
   const wGoal = waterGoalForDay(day, getDay(), state);
   const sub = $(".water .row p");
   if (sub) sub.textContent = `${after} of ${wGoal} glasses`;
-  const glassBtn = $(".water .glass");
-  if (!glassBtn) return false;
+  const mwSub = $(".water .mwOpen strong");
+  if (mwSub) mwSub.textContent = `${after} / ${wGoal} glasses`;
+  const modalSub = $("#modalWaterSub");
+  if (modalSub) modalSub.textContent = `${after} of ${wGoal} glasses today`;
 
-  const fluid = $(".fluid", glassBtn);
+  const glasses = [
+    $(".water .glass"),
+    modal.open ? $(".waterSheet .glass") : null,
+  ].filter(Boolean);
+  if (!glasses.length) return false;
+
   const targetY = Math.round(171 - Math.min(1, after / wGoal) * 136);
   const prevY = Math.round(171 - Math.min(1, before / wGoal) * 136);
 
-  // Toggle water surface & bubbles cleanly without replacing outer SVG
-  const liquidBody = $(".waterSurface", glassBtn);
-  const bubbles = $(".bubbles", glassBtn);
-  const lemon = $(".lemonSlice", glassBtn);
-  const caustic = $(".waterCaustic", glassBtn);
+  for (const glassBtn of glasses) {
+    const fluid = $(".fluid", glassBtn);
+    const liquidBody = $(".waterSurface", glassBtn);
+    const bubbles = $(".bubbles", glassBtn);
+    const lemon = $(".lemonSlice", glassBtn);
+    const caustic = $(".waterCaustic", glassBtn);
 
-  if (liquidBody) liquidBody.style.opacity = after > 0 ? "1" : "0";
-  if (bubbles) bubbles.style.opacity = after > 0 ? "1" : "0";
-  if (caustic) caustic.style.opacity = after > 0 ? String((0.28 + Math.min(1, after / wGoal) * 0.36).toFixed(2)) : "0.18";
+    if (liquidBody) liquidBody.style.opacity = after > 0 ? "1" : "0";
+    if (bubbles) bubbles.style.opacity = after > 0 ? "1" : "0";
+    if (caustic) caustic.style.opacity = after > 0 ? String((0.28 + Math.min(1, after / wGoal) * 0.36).toFixed(2)) : "0.18";
 
-  if (fluid) {
-    fluid.setAttribute("transform", `translate(0,${targetY})`);
-    if (!reduceMotion.matches && before !== after) {
-      fluid.animate(
-        [
-          { transform: `translateY(${prevY}px)` },
-          { transform: `translateY(${targetY}px)` },
-        ],
-        { duration: 640, delay: after > before ? 160 : 0, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-      );
+    if (fluid) {
+      fluid.setAttribute("transform", `translate(0,${targetY})`);
+      if (!reduceMotion.matches && before !== after) {
+        fluid.animate(
+          [
+            { transform: `translateY(${prevY}px)` },
+            { transform: `translateY(${targetY}px)` },
+          ],
+          { duration: 640, delay: after > before ? 160 : 0, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        );
+      }
     }
-  }
 
-  // Trigger animated glass water pitcher pouring into the ice-filled glass (reference video 0:22-0:24)
-  if (after > before && !reduceMotion.matches) {
-    glassBtn.classList.remove("pouring");
-    void glassBtn.offsetWidth;
-    glassBtn.classList.add("pouring");
-    clearTimeout(glassBtn._pourTimer);
-    glassBtn._pourTimer = setTimeout(() => {
+    if (after > before && !reduceMotion.matches) {
       glassBtn.classList.remove("pouring");
-    }, 980);
-  }
+      void glassBtn.offsetWidth;
+      glassBtn.classList.add("pouring");
+      clearTimeout(glassBtn._pourTimer);
+      glassBtn._pourTimer = setTimeout(() => {
+        glassBtn.classList.remove("pouring");
+      }, 980);
+    }
 
-  if (lemon) {
-    const unlocked = after >= wGoal;
-    const wasUnlocked = before >= wGoal;
-    lemon.classList.toggle("shown", unlocked);
-    if (unlocked && !wasUnlocked && !reduceMotion.matches) {
-      lemon.animate(
-        [
-          { opacity: 0, transform: "translate(158px, 18px) scale(0.55) rotate(-18deg)" },
-          { opacity: 1, transform: "translate(158px, 27px) scale(1) rotate(0deg)" },
-        ],
-        { duration: 480, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-      );
+    if (lemon) {
+      const unlocked = after >= wGoal;
+      const wasUnlocked = before >= wGoal;
+      lemon.classList.toggle("shown", unlocked);
+      if (unlocked && !wasUnlocked && !reduceMotion.matches) {
+        lemon.animate(
+          [
+            { opacity: 0, transform: "translate(158px, 18px) scale(0.55) rotate(-18deg)" },
+            { opacity: 1, transform: "translate(158px, 27px) scale(1) rotate(0deg)" },
+          ],
+          { duration: 480, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        );
+      }
     }
   }
 
@@ -1723,6 +1790,47 @@ function getCurrentRead() {
   );
 }
 
+function openMobileWidget(kind) {
+  const d = getDay();
+  if (kind === "water") {
+    const wGoal = waterGoalForDay(day, d, state);
+    open(
+      "Drink water",
+      `<div class="waterSheet">
+        <p class="manageNote" id="modalWaterSub">${d.water || 0} of ${wGoal} glasses today</p>
+        <div class="well">${glass(d.water || 0, wGoal)}</div>
+        <div class="pourrow">${ic("less", "Remove a glass", "minus", "circle tinted")}${btn("pour", "Add one glass", icon("plus") + " Pour a glass", "pour")}</div>
+      </div>`,
+      null,
+      { footer: `<div class="actions">${btn("close", "Done", "Done", "primary")}</div>` },
+    );
+    return;
+  }
+  if (kind === "sleep") {
+    open(
+      "Sleep",
+      `<div class="sleepSheet">
+        <div class="night">${sleep(d.sleep)}</div>
+        <div class="sleepweek">${Array.from({ length: 7 }, (_, i) => {
+          const dt = add(day, i - 6),
+            v = state.days[dt]?.sleep;
+          return btn(
+            "goto",
+            fmt(dt) + " · " + (v == null ? "No sleep logged" : displayTime(v)),
+            `<span><i style="height:${((v || 0) / 12) * 100}%"></i></span>${fmt(dt, { weekday: "short" })}`,
+            "sday" + (dt === day ? " activeDay" : ""),
+            dt,
+          );
+        }).join("")}</div>
+      </div>`,
+      null,
+      { footer: `<div class="actions">${btn("rest", "Enter exact hours", "Type hours", "soft")}${btn("close", "Done", "Done", "primary")}</div>` },
+    );
+    initSleep(modal);
+    return;
+  }
+}
+
 function dashboard(items) {
   const list = tasks(day),
     shownList =
@@ -1732,11 +1840,14 @@ function dashboard(items) {
     done = list.filter((t) => t.done).length,
     d = getDay(),
     wGoal = waterGoalForDay(day, d, state),
+    w = d.water || 0,
     current = getCurrentRead(),
     unfinishedCount = state.books.filter((b) => b.page < b.total).length;
   const n = items.filter((a) => a.on).length;
   const isMeadow = sceneKind() === "meadow";
   const waterHidden = (state.trackerConfig?.hidden || []).some((x) => x === "water" || x === "builtin:water");
+  const curMood = d.mood != null ? moods[d.mood] : "Check in";
+  const tagCount = Array.isArray(d.tags) ? d.tags.length : 0;
   return `${dailyFocusStrip(items, list, current)}<div class="board">
  <section class="card tracker"><div class="row"><div><h2>Habits</h2><p>${items.length ? (n === items.length ? "All habits complete" : n + " of " + items.length + " done") : "No items on Today · Open Manage"}</p></div><div class="inline"><div class="minis ${isMeadow ? "minisMeadow" : ""}" aria-hidden="true">${items
    .slice(0, 8)
@@ -1746,14 +1857,17 @@ function dashboard(items) {
    )}</div>${btn("manageHabits", "Manage habits & trackers", icon("sliders-horizontal") + "<span>Manage</span>", "soft manageHabitsBtn")}${ic("newHabit", "New habit", "plus", "circle tinted")}</div></div>
  <div class="tiles">${items.map((a, i) => { const prog = a.progress ?? (a.on ? 1 : 0); const hue = a.color || colors[i % 8]; return `<div class="tileSlot"><button type="button" data-do="${a.action}" data-id="${esc(a.id)}" aria-label="${esc(a.label)}" aria-pressed="${a.on}" class="tile ${a.on ? "marked" : ""} ${prog > 0 && prog < 1 ? "partial" : ""}" data-idx="${i}" data-key="${esc(a.key || "")}" style="--hue:${hue};--fill:${prog}">${isMeadow ? '<span class="tileFill" aria-hidden="true"></span>' : ""}<div class="tileTop"><span class="stamp">${icon(a.on ? "check" : a.icon)}</span><span class="tileStreak" ${a.streakCount > 0 ? "" : "hidden"}>${a.streakCount > 0 ? icon("flame") + `<span>${a.streakCount}</span>` : ""}</span></div><span class="caption">${esc(a.title)}<small>${esc(a.info)}</small></span>${isMeadow ? miniBloom(i, a.on, "tileBloom", hue) : jewel(i, a.on, hue)}</button>${btn(a.editDo, a.editLabel, icon(a.type === "habit" ? "pencil" : "sliders-horizontal"), "tileEdit", a.editId)}</div>`; }).join("")}${btn("newHabit", "Add a habit", icon("plus") + "New habit", "tile another")}</div>
  </section>
- <section class="card water ${waterHidden ? "isDimmed" : ""}"><div class="row"><div><h2>Drink water</h2><p>${d.water || 0} of ${wGoal} glasses</p></div>${ic("manageHabits", "Set daily water goal", "sliders-horizontal", "circle tinted", "water")}</div>
- <div class="well">${glass(d.water || 0, wGoal)}</div>
+ <section class="card water ${waterHidden ? "isDimmed" : ""}"><div class="row"><div><h2>Drink water</h2><p>${w} of ${wGoal} glasses</p></div>${ic("manageHabits", "Set daily water goal", "sliders-horizontal", "circle tinted", "water")}</div>
+ <div class="mobileWidgetRow">${btn("openWidget", "Open interactive glass", `${icon("droplets")}<span><strong>${w} / ${wGoal} glasses</strong><small>${w >= wGoal ? "Goal reached" : "Tap to open glass"}</small></span>`, "mwOpen", "water")}${btn("pour", "Pour one glass", icon("plus") + "Pour", "soft mwQuick")}</div>
+ <div class="well">${glass(w, wGoal)}</div>
  <div class="pourrow">${ic("less", "Remove a glass", "minus", "circle tinted")}${btn("pour", "Add one glass", icon("plus") + " Pour a glass", "pour")}</div></section>
  <section class="card tasks">${heading("list-checks", "Priority & tasks", `<div class="inline"><div class="miniTabs" role="tablist" aria-label="Task filter">${btn("taskFilter", "All tasks", "All", "miniTab " + (taskFilter === "all" ? "active" : ""), "all")}${btn("taskFilter", "Priority tasks", "Priority", "miniTab " + (taskFilter === "priority" ? "active" : ""), "priority")}</div>${ic("newTask", "New task", "plus", "circle tinted")}</div>`)}
  <div class="tasklist">${shownList.map((t) => taskRow(t)).join("") || `<p>${taskFilter === "priority" ? "No prioritized tasks yet — tap any dot or add a top priority." : "A little room to plan your day."}</p>`}</div>
  <div class="taskFoot"><span class="count">${done} of ${list.length} done</span>${btn("newPriority", "Add a priority task", icon("star") + "Add priority", "textbutton")}</div></section>
  ${pomodoroCard(list, d)}
- <section class="card sleep">${heading("moon", "Sleep", ic("rest", "Enter sleep time", "pencil", "circle tinted"))}<div class="night">${sleep(d.sleep)}</div>
+ <section class="card sleep">${heading("moon", "Sleep", ic("rest", "Enter sleep time", "pencil", "circle tinted"))}
+ <div class="mobileWidgetRow">${btn("openWidget", "Open sleep moon arc", `${icon("moon")}<span><strong>${d.sleep == null ? "No sleep logged" : displayTime(d.sleep)}</strong><small>Tap to drag moon arc</small></span>`, "mwOpen", "sleep")}${btn("rest", "Edit sleep", "Log", "soft mwQuick")}</div>
+ <div class="night">${sleep(d.sleep)}</div>
  <div class="sleepweek">${Array.from({ length: 7 }, (_, i) => {
    const dt = add(day, i - 6),
      v = state.days[dt]?.sleep;
@@ -1765,9 +1879,11 @@ function dashboard(items) {
      dt,
    );
  }).join("")}</div></section>
- <section class="card moods">${heading("smile", "Mood tracker", "", "journal")}${faces(d.mood)}${moodTagsHtml(d.tags)}${btn("note", "Write a journal entry", icon("pen-line") + esc(d.note || "Write a little note…"), "noteline")}</section>
+ <section class="card moods">${heading("smile", "Mood tracker", "", "journal")}
+ <div class="mobileWidgetRow">${btn("feel", "Open mood & feelings picker", `${icon("smile")}<span><strong>${esc(curMood)}</strong><small>${tagCount ? tagCount + " feeling tags" : d.note?.trim() ? "Journal note added" : "Tap to check in"}</small></span>`, "mwOpen")}${btn("note", "Write journal note", icon("pen-line") + "Note", "soft mwQuick")}</div>
+ ${faces(d.mood)}${moodTagsHtml(d.tags)}${btn("note", "Write a journal entry", icon("pen-line") + esc(d.note || "Write a little note…"), "noteline")}</section>
  <section class="card reading">${heading("book-open", "Bookshelf", `<div class="inline">${unfinishedCount > 1 ? btn("shelf", "Switch active read", "Switch", "textbutton") : ""}${ic("addBook", "Add a book", "plus", "circle tinted")}</div>`, "shelf")}${current ? bookRow(current) : btn("addBook", "Add a book", icon("plus") + "Add your current read", "soft")}</section>
- <section class="card">${heading("wallet", "Money", ic("expense", "Log expense", "plus", "circle tinted"), "money")}${balance()}</section>
+ <section class="card moneyCard">${heading("wallet", "Money", ic("expense", "Log expense", "plus", "circle tinted"), "money")}${balance()}</section>
  <section class="card breathingCard">${heading("wind", "Breathing")}<p>${d.breath ? d.breath + " mindful minutes" : "Take a minute for yourself."}</p>${state.breathQuote?.trim() ? `<blockquote class="cardQuote">“${esc(state.breathQuote.trim())}”</blockquote>` : ""}${btn("breathe", "Breathe for a minute", icon("play") + "Start a minute", "soft")}</section>
  </div>`;
 }
@@ -1842,8 +1958,8 @@ function updateSleepVisual(v) {
   if (activeBar) activeBar.style.height = `${((v || 0) / 12) * 100}%`;
 }
 
-function initSleep() {
-  const root = $(".night");
+function initSleep(container = main) {
+  const root = $(".night", container);
   if (!root) return;
   let dragging = false;
   let dragVal = null;
@@ -2146,7 +2262,12 @@ function weekAgenda(queue) {
         <h2>${fmt(day, { weekday: "long", day: "numeric", month: "long" })}</h2>
         <p>${dayTasks.length} ${dayTasks.length === 1 ? "task" : "tasks"} planned</p>
       </div>
-      ${btn("newTask", "Plan a task for " + fmt(day), icon("plus") + "Plan task", "primary", day)}
+      <div class="inline agendaHeaderBtns">
+        ${ic("selectAgendaDay", "Previous day", "chevron-left", "circle tinted", add(day, -1))}
+        ${day !== today() ? btn("selectAgendaDay", "Jump to today", "Today", "soft", today()) : ""}
+        ${ic("selectAgendaDay", "Next day", "chevron-right", "circle tinted", add(day, 1))}
+        ${btn("newTask", "Plan a task for " + fmt(day), icon("plus") + "Plan task", "primary", day)}
+      </div>
     </div>
     <div class="agendaList">
       ${timed.map(agendaCard).join("")}
@@ -2197,6 +2318,21 @@ function initTimeGrid() {
   let ghost = null;
 
   function calcTarget(clientX, clientY) {
+    const bucketDrop = $(".compactBucket .bucket");
+    if (bucketDrop) {
+      const br = bucketDrop.getBoundingClientRect();
+      if (clientX >= br.left && clientX <= br.right && clientY >= br.top && clientY <= br.bottom) {
+        return { kind: "bucket", day: "", time: "", el: bucketDrop };
+      }
+    }
+    const allDayCells = [...document.querySelectorAll(".tgAllDayCell[data-drop]")];
+    const allDayHit = allDayCells.find((c) => {
+      const r = c.getBoundingClientRect();
+      return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+    });
+    if (allDayHit) {
+      return { kind: "anytime", day: allDayHit.dataset.drop, time: "", el: allDayHit };
+    }
     const cols = [...document.querySelectorAll(".tgCol[data-tg-day]")];
     const col = cols.find((c) => {
       const r = c.getBoundingClientRect();
@@ -2212,6 +2348,7 @@ function initTimeGrid() {
       Math.min((endH - 1) * 60 + 45, rawMins),
     );
     return {
+      kind: "slot",
       day: col.dataset.tgDay,
       time: snapMinutes(clamped, step),
       col,
@@ -2236,6 +2373,10 @@ function initTimeGrid() {
     };
   });
 
+  const clearDragHighlights = () => {
+    document.querySelectorAll(".tgDropHover").forEach((el) => el.classList.remove("tgDropHover"));
+  };
+
   const onMove = (e) => {
     if (!drag) return;
     const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
@@ -2249,12 +2390,18 @@ function initTimeGrid() {
     }
     const target = calcTarget(e.clientX, e.clientY);
     drag.target = target;
-    if (target) {
+    clearDragHighlights();
+    if (target?.kind === "bucket" || target?.kind === "anytime") {
+      ghost?.remove();
+      target.el.classList.add("tgDropHover");
+    } else if (target?.kind === "slot") {
       if (ghost.parentElement !== target.col) target.col.append(ghost);
       ghost.style.top = target.top + "px";
       ghost.style.height =
         Math.max(44, ((drag.task.minutes || 30) / 60) * hourPx) + "px";
       ghost.textContent = `${fmt(target.day, { weekday: "short", day: "numeric" })} · ${timeLabel(target.time)}`;
+    } else {
+      ghost?.remove();
     }
   };
 
@@ -2263,6 +2410,7 @@ function initTimeGrid() {
     const cur = drag;
     drag = null;
     cur.block.classList.remove("dragging");
+    clearDragHighlights();
     ghost?.remove();
     ghost = null;
     if (cur.active && cur.target) {
@@ -2291,10 +2439,13 @@ function initTimeGrid() {
         });
         // Suppress the trailing click on editTask after dragging
         main.dataset.suppressClick = String(Date.now() + 260);
-        finish(
-          `Moved to ${fmt(nextDay, { weekday: "short", day: "numeric" })} · ${timeLabel(nextTime)}`,
-          { undo: true },
-        );
+        const msg =
+          cur.target.kind === "bucket"
+            ? "Moved to unscheduled bucket"
+            : cur.target.kind === "anytime"
+              ? `Moved to Anytime · ${fmt(nextDay, { weekday: "short", day: "numeric" })}`
+              : `Moved to ${fmt(nextDay, { weekday: "short", day: "numeric" })} · ${timeLabel(nextTime)}`;
+        finish(msg, { undo: true });
       }
     }
   };
@@ -2710,8 +2861,9 @@ function visionView() {
             .map((g) => {
               const [catName, catIc, catHue] = goalCategoryMeta(g.category);
               const pr = goalProgress(g);
-              return `<article class="card visionTile ${g.photo ? "hasPhoto" : ""}" style="--ghue:${catHue}">
-                ${g.photo ? `<div class="visionImgWrap"><img class="pin" alt="" src="${esc(g.photo)}"><span class="visionImgBadge">${icon(catIc)}${esc(catName)}</span></div>` : `<div class="visionTileHead"><span class="goalCat">${icon(catIc)}${esc(catName)}</span>${g.year ? `<span class="visionYear">${esc(g.year)}</span>` : ""}</div>`}
+              const gPhoto = store.getPhotoUrl(g);
+              return `<article class="card visionTile ${gPhoto ? "hasPhoto" : ""}" style="--ghue:${catHue}">
+                ${gPhoto ? `<div class="visionImgWrap"><img class="pin" alt="" src="${esc(gPhoto)}"><span class="visionImgBadge">${icon(catIc)}${esc(catName)}</span></div>` : `<div class="visionTileHead"><span class="goalCat">${icon(catIc)}${esc(catName)}</span>${g.year ? `<span class="visionYear">${esc(g.year)}</span>` : ""}</div>`}
                 <div class="visionTileBody">
                   <div class="row"><h3>${esc(g.title)}</h3>${ic("goal", "Edit " + g.title, "pencil", "circle", g.id)}</div>
                   ${g.why ? `<blockquote class="visionQuote">“${esc(g.why)}”</blockquote>` : ""}
@@ -2770,7 +2922,7 @@ function visionView() {
         const ms = goalMilestones(g);
         const pr = goalProgress(g);
         return `<section class="card goalCard" style="--ghue:${catHue}">
-          ${g.photo ? `<img class="pin" alt="" src="${esc(g.photo)}">` : ""}
+          ${store.getPhotoUrl(g) ? `<img class="pin" alt="" src="${esc(store.getPhotoUrl(g))}">` : ""}
           <div class="row goalMetaRow">
             <span class="goalCat">${icon(catIc)}${esc(catName)}${g.year ? " · " + esc(g.year) : ""}</span>
             <div class="inline">
@@ -2798,10 +2950,39 @@ function visionView() {
   }</div>`;
 }
 
+function resetDraftKey(wk) {
+  return `daybloom-reset-draft-${wk}`;
+}
+function readResetDraft(wk) {
+  try {
+    const raw = sessionStorage.getItem(resetDraftKey(wk));
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+function writeResetDraft(wk, data) {
+  try {
+    sessionStorage.setItem(resetDraftKey(wk), JSON.stringify(data));
+  } catch {}
+}
+function clearResetDraft(wk) {
+  try {
+    sessionStorage.removeItem(resetDraftKey(wk));
+  } catch {}
+}
+
 function resetView() {
   const id = monday(day),
-    r = state.reset[id] || {};
-  return `<section class="card">${heading("rotate-ccw", "Week of " + fmt(id))}<form id="resetForm">${["What went well?", "What can wait?", "What’s next?"].map((q, i) => `<label>${q}<textarea name="q${i}" maxlength="1400">${esc(r["q" + i])}</textarea></label>`).join("")}${submit("Save reflection")}</form></section>`;
+    saved = state.reset[id] || {},
+    draft = readResetDraft(id),
+    hasDraft =
+      draft &&
+      ["q0", "q1", "q2"].some(
+        (k) => String(draft[k] || "") !== String(saved[k] || ""),
+      ),
+    r = hasDraft ? draft : saved;
+  return `<section class="card">${heading("rotate-ccw", "Week of " + fmt(id))}${hasDraft ? `<div class="resetDraftBar"><span>Unsaved draft restored</span>${btn("discardResetDraft", "Discard unsaved draft", "Discard draft", "textbutton", id)}</div>` : ""}<form id="resetForm" data-week="${id}">${["What went well?", "What can wait?", "What’s next?"].map((q, i) => `<label>${q}<textarea name="q${i}" maxlength="1400">${esc(r["q" + i])}</textarea></label>`).join("")}${submit("Save reflection")}</form></section>`;
 }
 
 function forecastMetrics(mins, pgs) {
@@ -3035,23 +3216,52 @@ main.addEventListener("change", (e) => {
   }
 });
 
+let forecastTimer = 0;
+let pendingForecast = null;
+function flushForecastSave() {
+  clearTimeout(forecastTimer);
+  forecastTimer = 0;
+  if (!pendingForecast) return;
+  const { minutes, pages } = pendingForecast;
+  pendingForecast = null;
+  mutateState("Update forecast", (draft) => {
+    draft.forecast = { minutes, pages };
+  });
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushForecastSave);
+}
+
 main.addEventListener("input", (e) => {
   if (e.target.id === "minutes" || e.target.id === "pages") {
     const mins = +$("#minutes").value;
     const pgs = +$("#pages").value;
     updateForecastUI(mins, pgs);
-    mutateState("Update forecast", (draft) => {
-      draft.forecast = { minutes: mins, pages: pgs };
-    });
+    pendingForecast = { minutes: mins, pages: pgs };
+    clearTimeout(forecastTimer);
+    forecastTimer = setTimeout(flushForecastSave, 280);
+    return;
+  }
+  const resetForm = e.target.closest("#resetForm");
+  if (resetForm) {
+    const wk = resetForm.dataset.week || monday(day);
+    writeResetDraft(wk, Object.fromEntries(new FormData(resetForm)));
+  }
+});
+
+main.addEventListener("change", (e) => {
+  if (e.target.id === "minutes" || e.target.id === "pages") {
+    flushForecastSave();
   }
 });
 
 main.addEventListener("submit", (e) => {
   if (e.target.id === "resetForm") {
     e.preventDefault();
-    const wk = monday(day);
+    const wk = e.target.dataset.week || monday(day);
     const nextReset = Object.fromEntries(new FormData(e.target));
     const prevReset = state.reset[wk] ? structuredClone(state.reset[wk]) : null;
+    clearResetDraft(wk);
     pushScopedUndo("Weekly reflection", (draft) => {
       if (prevReset) draft.reset[wk] = prevReset;
       else delete draft.reset[wk];
@@ -3679,25 +3889,49 @@ function editBook(b = {}) {
 }
 
 function editExpense(t = {}) {
+  const curCurrency = ["INR", "USD"].includes(t.currency) ? t.currency : "INR";
   open(
     t.id ? "Edit expense" : "Log an expense",
     field("What was it for?", "title", t.title) +
-      field(
-        "Amount (" + (t.currency || "INR") + ")",
-        "amount",
-        t.amount,
-        "number",
-        'required min=".01" step=".01"',
-      ) +
+      `<div class="pair">
+        ${field("Amount", "amount", t.amount, "number", 'required min=".01" step=".01"')}
+        <label>Currency<select name="currency" class="glassSelect"><option value="INR" ${curCurrency === "INR" ? "selected" : ""}>INR (₹)</option><option value="USD" ${curCurrency === "USD" ? "selected" : ""}>USD ($)</option></select></label>
+      </div>` +
       field("Date", "day", t.day || day, "date") +
       submit("Save expense", t.id ? "deleteExpenses" : "", t.id),
     (v) =>
       put("expenses", t, {
         ...v,
-        currency: t.currency || "INR",
+        currency: ["INR", "USD"].includes(v.currency) ? v.currency : "INR",
         amount: +v.amount,
       }),
   );
+}
+
+async function compressGoalImage(file, maxDim = 1280) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Read error"));
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      if (file.size <= 260000) return resolve(dataUrl);
+      const img = new Image();
+      img.onerror = () => resolve(dataUrl);
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        if (scale >= 0.99 && file.size <= 450000) return resolve(dataUrl);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d");
+        ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const outType = file.type === "image/png" ? "image/png" : "image/webp";
+        resolve(canvas.toDataURL(outType, 0.85));
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function editGoal(g = {}) {
@@ -3705,6 +3939,7 @@ function editGoal(g = {}) {
   const msText = existingMs.map((m) => m.text).join("\n");
   const curCat = g.category || "Growth";
   const curYear = g.year || String(date(day).getFullYear());
+  const curPhotoUrl = store.getPhotoUrl(g);
   open(
     g.id ? "Edit goal" : "New goal",
     field("Goal", "title", g.title, "text", 'required maxlength="120" placeholder="e.g. Learn to surf"') +
@@ -3721,13 +3956,13 @@ function editGoal(g = {}) {
         <span class="fileFieldLabel">Photo · optional, up to 3 MB</span>
         <label class="filePicker" for="goalPhotoInput">
           <input id="goalPhotoInput" class="visually-hidden" name="photo" type="file" accept="image/png,image/jpeg,image/webp">
-          <span class="filePickBtn">${icon("image-plus")}<span id="goalPhotoBtnText">${g.photo ? "Change photo" : "Choose photo"}</span></span>
-          <span class="filePickName" id="goalPhotoName">${g.photo ? "Current photo attached" : "JPG, PNG or WebP"}</span>
+          <span class="filePickBtn">${icon("image-plus")}<span id="goalPhotoBtnText">${curPhotoUrl ? "Change photo" : "Choose photo"}</span></span>
+          <span class="filePickName" id="goalPhotoName">${curPhotoUrl ? "Current photo attached" : "JPG, PNG or WebP"}</span>
         </label>
-        <div class="fileThumbWrap" id="goalPhotoPreview" ${g.photo ? "" : "hidden"}>${g.photo ? `<img src="${esc(g.photo)}" alt="">` : ""}</div>
+        <div class="fileThumbWrap" id="goalPhotoPreview" ${curPhotoUrl ? "" : "hidden"}>${curPhotoUrl ? `<img src="${esc(curPhotoUrl)}" alt="">` : ""}</div>
       </div>` +
       submit(g.id ? "Save goal" : "Create goal", g.id ? "deleteGoals" : "", g.id),
-    (v) => {
+    async (v) => {
       const doneMap = new Map(existingMs.map((m) => [m.text, Boolean(m.done)]));
       const lines = String(v.milestones || "")
         .split(/\r?\n/)
@@ -3744,7 +3979,8 @@ function editGoal(g = {}) {
         year: String(v.year || "").trim(),
         step: milestones[0]?.text || "",
         milestones,
-        photo: g.photo || "",
+        photo: "",
+        ...(g.photoId ? { photoId: g.photoId } : {}),
       };
       if (!v.photo?.size) return put("goals", g, payload);
       if (
@@ -3752,9 +3988,10 @@ function editGoal(g = {}) {
         !["image/png", "image/jpeg", "image/webp"].includes(v.photo.type)
       )
         return notify("Choose a JPG, PNG or WebP under 3 MB");
-      const r = new FileReader();
-      r.onload = () => put("goals", g, { ...payload, photo: r.result });
-      r.readAsDataURL(v.photo);
+      const dataUrl = await compressGoalImage(v.photo);
+      const pid = g.photoId || uid();
+      await store.savePhoto(pid, dataUrl);
+      put("goals", g, { ...payload, photoId: pid, photo: "" });
     },
   );
   const inp = $("#goalPhotoInput");
@@ -4260,8 +4497,17 @@ document.addEventListener("click", async (e) => {
           Object.entries(extras)
             .map(([k, [i, s]]) => btn(k, s, icon(i) + s, "soft"))
             .join("") +
+          btn("manageHabits", "Manage habits & trackers", icon("sliders-horizontal") + "Manage habits", "soft") +
+          btn("settings", "Settings & audio", icon("settings") + "Settings & sync", "soft") +
           "</div>",
       );
+    case "openWidget":
+      return openMobileWidget(id);
+    case "discardResetDraft":
+      clearResetDraft(id || monday(day));
+      render();
+      notify("Unsaved reflection draft discarded");
+      return;
     case "close":
       return modal.close();
     case "prev":
@@ -4395,8 +4641,9 @@ document.addEventListener("click", async (e) => {
       return;
     }
     case "weekMode":
-      mutateState("Week layout", (draft) => {
+      await mutateState("Week layout", (draft) => {
         draft.weekMode = id;
+        draft.weekModeChosen = true;
       });
       kbGrab = null;
       finish();
@@ -4594,7 +4841,7 @@ document.addEventListener("click", async (e) => {
     case "stats":
       return open(
         "Your daily glow",
-        "<p>Each completed habit earns 20 XP. The first eight appear in the scene. Finishing a task earns another 5 XP. Sample tasks don’t count.</p><p>Log a habit or a wellness entry to keep your daily streak going. Each habit also has its own protected rest days.</p>" +
+        "<p>Each lit habit or tracker earns 20 XP (the first eight shine in the scene). Finishing a task earns 5 XP, and each Focus session earns 15 XP. Sample tasks don’t count.</p><p>Log a habit or a wellness entry to keep your daily streak going. Each habit also keeps its own protected rest days.</p>" +
           btn("garden", "View habits", "View habits", "soft"),
       );
     case "rest":
@@ -4623,7 +4870,10 @@ document.addEventListener("click", async (e) => {
         },
       );
     case "feel":
-      return open("How are you feeling?", faces(getDay().mood));
+      return open(
+        "How are you feeling?",
+        `${faces(getDay().mood)}${moodTagsHtml(getDay().tags)}<div class="actions">${btn("note", "Write a note for today", icon("pen-line") + "Write a note", "soft")}${btn("close", "Done", "Done", "primary")}</div>`,
+      );
     case "clear": {
       const removedTasks = structuredClone(state.tasks.filter((t) => t.sample));
       const removedHabits = structuredClone(state.habits.filter((h) => h.sample));
@@ -4641,9 +4891,10 @@ document.addEventListener("click", async (e) => {
       return;
     }
     case "export": {
+      const fullPayload = await store.exportPortableBackup();
       const anchor = document.createElement("a");
       anchor.href = URL.createObjectURL(
-        new Blob([JSON.stringify(state)], { type: "application/json" }),
+        new Blob([JSON.stringify(fullPayload)], { type: "application/json" }),
       );
       anchor.download = "daybloom-" + today() + ".json";
       anchor.click();

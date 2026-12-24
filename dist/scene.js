@@ -398,22 +398,66 @@ function triggerPebbleDropForEl(hangEl) {
   );
 }
 
+let sceneCleanup = null;
+
 export function startScene() {
   cancelAnimationFrame(frame);
+  frame = 0;
   if (canvasObserver) {
     canvasObserver.disconnect();
     canvasObserver = null;
   }
+  sceneCleanup?.();
+  sceneCleanup = null;
+
   const canvas = document.querySelector(".weather");
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
   const isMeadow = Boolean(canvas.closest(".meadow"));
   let prev = performance.now();
   let visible = true;
+
+  const canAnimate = () =>
+    canvas.isConnected && !document.hidden && visible && !reduce.matches;
+
+  const ensureRunning = (drawOneStatic = false) => {
+    if (!canvas.isConnected) {
+      stopLoop();
+      return;
+    }
+    if (canAnimate()) {
+      if (!frame) {
+        prev = performance.now();
+        frame = requestAnimationFrame(weather);
+      }
+    } else {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (drawOneStatic && !document.hidden && visible) {
+        renderFrame(performance.now());
+      }
+    }
+  };
+
+  const stopLoop = () => {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    if (canvasObserver) {
+      canvasObserver.disconnect();
+      canvasObserver = null;
+    }
+    document.removeEventListener("visibilitychange", onVis);
+  };
+
+  const onVis = () => ensureRunning(false);
+  document.addEventListener("visibilitychange", onVis);
+  sceneCleanup = stopLoop;
+
   if ("IntersectionObserver" in window) {
     canvasObserver = new IntersectionObserver(
       (entries) => {
         visible = entries[0]?.isIntersecting ?? true;
+        ensureRunning(false);
       },
       { threshold: 0 },
     );
@@ -526,13 +570,8 @@ export function startScene() {
     }
   }
 
-  function weather(t) {
-    if (!canvas.isConnected) {
-      canvasObserver?.disconnect();
-      return;
-    }
-    frame = requestAnimationFrame(weather);
-    if (document.hidden || !visible) {
+  function renderFrame(t) {
+    if (!canvas.isConnected || document.hidden || !visible) {
       prev = t;
       return;
     }
@@ -685,13 +724,45 @@ export function startScene() {
       }
       ctx.restore();
     }
-
-    if (reduce.matches) cancelAnimationFrame(frame);
   }
-  weather(performance.now());
+
+  function weather(t) {
+    frame = 0;
+    if (!canAnimate()) return;
+    renderFrame(t);
+    if (canAnimate()) {
+      frame = requestAnimationFrame(weather);
+    }
+  }
+
+  ensureRunning(true);
 }
 
 let moveFrame = 0;
+let spotHost = null;
+let spotOrb = null;
+
+function ensureGlassSpotLayer() {
+  if (typeof document === "undefined") return null;
+  if (!spotHost || !spotHost.isConnected) {
+    spotHost = document.createElement("div");
+    spotHost.id = "glassSpotHost";
+    spotHost.setAttribute("aria-hidden", "true");
+    spotOrb = document.createElement("span");
+    spotOrb.className = "glassSpotOrb";
+    spotHost.append(spotOrb);
+    document.body.append(spotHost);
+    // Commit initial opacity:0 style before subsequent opacity:1 transition
+    void spotHost.offsetWidth;
+  }
+  return spotHost;
+}
+
+function clearGlassSpotlight() {
+  if (spotHost) {
+    spotHost.style.opacity = "0";
+  }
+}
 
 function updatePointerHighlight(target, clientX, clientY) {
   const hero = target?.closest?.(".hero");
@@ -700,19 +771,61 @@ function updatePointerHighlight(target, clientX, clientY) {
     const r = hero.getBoundingClientRect();
     pointer = { x: clientX - r.left, y: clientY - r.top, inside: true };
   }
+
+  // Compositor-isolated pointer-tracking highlight overlay (never touches backdrop-filter surfaces)
+  if (!finePointer.matches || reduce.matches || document.querySelector("dialog[open]")) {
+    clearGlassSpotlight();
+    return;
+  }
+  const glassEl = target?.closest?.(".card, .tile, .rail");
+  if (!glassEl || !glassEl.isConnected) {
+    clearGlassSpotlight();
+    return;
+  }
+  const host = ensureGlassSpotLayer();
+  if (!host || !spotOrb) return;
+  const rect = glassEl.getBoundingClientRect();
+  if (!rect.width || !rect.height) {
+    clearGlassSpotlight();
+    return;
+  }
+  const radius = glassEl.classList.contains("tile")
+    ? "16px"
+    : glassEl.classList.contains("rail")
+      ? "28px"
+      : "var(--rim, 22px)";
+  host.style.width = `${rect.width.toFixed(1)}px`;
+  host.style.height = `${rect.height.toFixed(1)}px`;
+  host.style.borderRadius = radius;
+  host.style.transform = `translate3d(${rect.left.toFixed(1)}px, ${rect.top.toFixed(1)}px, 0)`;
+  const lx = clientX - rect.left;
+  const ly = clientY - rect.top;
+  spotOrb.style.transform = `translate3d(${(lx - 130).toFixed(1)}px, ${(ly - 130).toFixed(1)}px, 0)`;
+  host.style.opacity = "1";
 }
 
-// Hardware-composited custom SVG cursor (0ms lag, zero trailing ring or visual clutter)
+// Hardware-composited custom cursor & isolated reactive glass host cleanly synced across dialogs
 const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
-export function syncCursorHost() {}
+export function syncCursorHost() {
+  clearGlassSpotlight();
+}
 
 function initCustomCursor() {
-  document.documentElement.classList.toggle("customCursor", finePointer.matches);
+  const active = finePointer.matches && !reduce.matches;
+  document.documentElement.classList.toggle("customCursor", active);
   document.getElementById("cursorLayer")?.remove();
+  if (active) {
+    ensureGlassSpotLayer();
+  } else {
+    clearGlassSpotlight();
+  }
 }
 
 initCustomCursor();
 finePointer.addEventListener("change", initCustomCursor);
+reduce.addEventListener?.("change", initCustomCursor);
+window.addEventListener("scroll", clearGlassSpotlight, { passive: true });
+window.addEventListener("blur", clearGlassSpotlight);
 
 document.addEventListener(
   "pointermove",
@@ -729,6 +842,7 @@ document.addEventListener(
 document.addEventListener("pointerout", (e) => {
   if (!e.relatedTarget) {
     pointer.inside = false;
+    clearGlassSpotlight();
   }
 });
 

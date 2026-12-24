@@ -1,10 +1,4 @@
 @font-face {
-  font-family: Fraunces;
-  src: url(assets/fraunces.woff2);
-  font-weight: 100 900;
-  font-display: swap;
-}
-@font-face {
   font-family: DM;
   src: url(assets/dm-sans.woff2);
   font-weight: 100 900;
@@ -85,8 +79,6 @@ body {
 }
 .scenery {
   height: clamp(416px, 34vw, 565px);
-  background: url(assets/hills.webp) 50% 64%/100% 100% no-repeat;
-  mask-image: linear-gradient(black 72%, transparent);
   opacity: var(--pic);
 }
 [data-theme="plum"] .scenery {
@@ -307,7 +299,7 @@ nav {
   border: 1px solid #46592d30;
   color: #4e5c3e;
   margin-left: 8px;
-  font: 500 1.25rem Fraunces;
+  font: 500 1.25rem Instrument, Georgia, serif;
 }
 .hero {
   padding: 46px 0 38px;
@@ -532,7 +524,6 @@ main {
   display: block;
   height: 138px;
   aspect-ratio: 1;
-  background: url(assets/flowers.webp) no-repeat 0 50%/300% 100%;
   margin: auto;
   transform-origin: 50% 95%;
   transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
@@ -830,7 +821,7 @@ textarea {
   height: 60px;
   border-radius: 16px;
   border: 1px solid var(--line);
-  font: 500 1.2rem Fraunces;
+  font: 500 1.2rem Instrument, Georgia, serif;
 }
 .cream {
   background: #f8eedc;

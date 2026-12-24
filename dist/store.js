@@ -34,6 +34,34 @@ export function createStore({
   let storageHealthy = true;
   let lastError = "";
   let txQueue = Promise.resolve();
+  const photoCache = new Map();
+
+  async function offloadPhotosInState(target) {
+    if (!target || !Array.isArray(target.goals)) return false;
+    let dirty = false;
+    for (const g of target.goals) {
+      if (g && typeof g.photo === "string" && g.photo.startsWith("data:image/")) {
+        const pid = g.photoId || uid();
+        photoCache.set(pid, g.photo);
+        await db.photos.put({ id: pid, dataUrl: g.photo, updatedAt: Date.now() });
+        g.photoId = pid;
+        g.photo = "";
+        dirty = true;
+      }
+    }
+    return dirty;
+  }
+
+  async function warmPhotoCache(target) {
+    if (!target || !Array.isArray(target.goals)) return;
+    const needed = target.goals.map((g) => g?.photoId).filter(Boolean);
+    for (const pid of needed) {
+      if (!photoCache.has(pid)) {
+        const row = await db.photos.get(pid);
+        if (row?.dataUrl) photoCache.set(pid, row.dataUrl);
+      }
+    }
+  }
 
   const channel =
     typeof BroadcastChannel !== "undefined"
@@ -59,7 +87,7 @@ export function createStore({
     try {
       let loaded = null;
       let loadedRev = 0;
-      await db.transaction("rw", db.data, db.meta, async () => {
+      await db.transaction("rw", db.data, db.meta, db.photos, async () => {
         const dataRow = await db.data.get(PERSONAL_ID);
         const metaRow = await db.meta.get(META_ID);
         loadedRev = Number.isFinite(metaRow?.revision) ? metaRow.revision : 0;
@@ -67,7 +95,9 @@ export function createStore({
         if (dataRow && dataRow.data) {
           const res = hydrateState(dataRow.data, dayFn());
           loaded = res.state;
-          if (!metaRow || res.migratedFrom < SCHEMA_VERSION) {
+          const offloaded = await offloadPhotosInState(loaded);
+          await warmPhotoCache(loaded);
+          if (!metaRow || res.migratedFrom < SCHEMA_VERSION || offloaded) {
             const nextRev = Math.max(1, loadedRev);
             await db.data.put({ id: PERSONAL_ID, data: loaded });
             await db.meta.put({
@@ -115,6 +145,7 @@ export function createStore({
       const dataRow = await db.data.get(PERSONAL_ID);
       if (!dataRow?.data) return false;
       const res = hydrateState(dataRow.data, dayFn());
+      await warmPhotoCache(res.state);
       state = res.state;
       revision = dbRev;
       onRemoteSync(state, revision, { rebased: false });
@@ -209,7 +240,7 @@ export function createStore({
   async function restoreBackup(validatedState) {
     const work = async () => {
       let nextRev = revision + 1;
-      await db.transaction("rw", db.data, db.meta, async () => {
+      await db.transaction("rw", db.data, db.meta, db.photos, async () => {
         const curRow = await db.data.get(PERSONAL_ID);
         const curMeta = await db.meta.get(META_ID);
         const dbRev = Number.isFinite(curMeta?.revision)
@@ -221,8 +252,11 @@ export function createStore({
           savedAt: Date.now(),
           rev: dbRev,
         });
+        const cleanIncoming = structuredClone(validatedState);
+        await offloadPhotosInState(cleanIncoming);
+        await warmPhotoCache(cleanIncoming);
         nextRev = dbRev + 1;
-        await db.data.put({ id: PERSONAL_ID, data: validatedState });
+        await db.data.put({ id: PERSONAL_ID, data: cleanIncoming });
         await db.meta.put({
           id: META_ID,
           revision: nextRev,
@@ -230,8 +264,8 @@ export function createStore({
           updatedAt: Date.now(),
           lastTab: tabId,
         });
+        state = cleanIncoming;
       });
-      state = validatedState;
       revision = nextRev;
       storageHealthy = true;
       lastError = "";
@@ -269,6 +303,8 @@ export function createStore({
           ? curMeta.revision
           : revision;
         const hydrated = hydrateState(backupRow.data, dayFn()).state;
+        await offloadPhotosInState(hydrated);
+        await warmPhotoCache(hydrated);
         nextRev = dbRev + 1;
         await db.data.put({ id: PERSONAL_ID, data: hydrated });
         await db.meta.put({
@@ -316,10 +352,48 @@ export function createStore({
     });
   }
 
+  async function savePhoto(photoId, dataUrl) {
+    if (!photoId || !dataUrl) return;
+    photoCache.set(photoId, dataUrl);
+    if (!storageHealthy) return;
+    await db.photos.put({ id: photoId, dataUrl, updatedAt: Date.now() });
+  }
+
+  function getPhotoUrl(goal) {
+    if (!goal) return "";
+    if (goal.photo && goal.photo.startsWith("data:image/")) return goal.photo;
+    if (goal.photoId && photoCache.has(goal.photoId)) return photoCache.get(goal.photoId);
+    return "";
+  }
+
+  async function exportPortableBackup() {
+    const out = structuredClone(state || {});
+    if (Array.isArray(out.goals)) {
+      for (const g of out.goals) {
+        if (!g) continue;
+        if ((!g.photo || !g.photo.startsWith("data:image/")) && g.photoId) {
+          let dataUrl = photoCache.get(g.photoId);
+          if (!dataUrl && storageHealthy) {
+            const row = await db.photos.get(g.photoId);
+            if (row?.dataUrl) {
+              dataUrl = row.dataUrl;
+              photoCache.set(g.photoId, dataUrl);
+            }
+          }
+          if (dataUrl) g.photo = dataUrl;
+        }
+      }
+    }
+    return out;
+  }
+
   return {
     db,
     load,
     mutate,
+    savePhoto,
+    getPhotoUrl,
+    exportPortableBackup,
     restoreBackup,
     hasPreRestoreBackup,
     rollbackPreRestore,

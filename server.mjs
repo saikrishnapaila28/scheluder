@@ -13,6 +13,9 @@ const mime = {
 const address = 'http://127.0.0.1:4917/'
 const server = createServer(async (req,res)=>{
   try {
+    if(req.headers.host==='localhost:4917'){
+      return res.writeHead(302,{Location:'http://127.0.0.1:4917'+(req.url||'/')}).end()
+    }
     if(req.headers.host!=='127.0.0.1:4917'||!['HEAD','GET'].includes(req.method))return res.writeHead(403).end()
     const path = decodeURIComponent(new URL(req.url,address).pathname)
     const file = resolve(root, path==='/'?'index.html':'.'+path)
