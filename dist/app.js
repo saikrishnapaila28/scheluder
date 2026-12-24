@@ -13,6 +13,7 @@ import { draw } from "./assets/vendor.js";
 import { createStore } from "./store.js";
 import { createAudioManager } from "./audio.js";
 import { createSyncEngine } from "./sync.js";
+import { MANUAL_TOPICS } from "./manual.js";
 import {
   SCHEMA_VERSION,
   BUILTIN_TRACKERS,
@@ -559,7 +560,9 @@ const extras = {
   project: ["sunrise", "Give it a year"],
   reset: ["rotate-ccw", "Sunday reset"],
   breathe: ["wind", "Breathe"],
+  manual: ["book-open-text", "Manual"],
 };
+let manualOpenTopic = "";
 
 function announce(msg) {
   const el = $("#srAnnounce");
@@ -1121,7 +1124,7 @@ function rail() {
     .map(([a, [i, l]]) => item(a, l, i, a === "more" ? "mobileMore" : ""))
     .join(
       "",
-    )}</nav><div class="railend">${item("settings", "Settings", "settings")}${btn("settings", avatarTitle, esc((state.profile || "S")[0].toUpperCase()), "avatar", "", `data-sync="${esc(st.mode || "local")}"`)}</div></div>`;
+    )}</nav><div class="railend">${item("manual", "Manual", "book-open-text")}${item("settings", "Settings", "settings")}${btn("settings", avatarTitle, esc((state.profile || "S")[0].toUpperCase()), "avatar", "", `data-sync="${esc(st.mode || "local")}"`)}</div></div>`;
 }
 
 function meadowArt() {
@@ -1177,7 +1180,9 @@ function hero(greet, items) {
           '<span class="dotsep" aria-hidden="true">·</span><span class="lightsLabel">' +
           statusText +
           "</span>"
-        : dateNav()
+        : view === "manual"
+          ? '<span class="lightsLabel">Offline guide</span>'
+          : dateNav()
     }${view === "today" && day !== today() ? btn("now", "Go to today", "Today", "backtoday") : ""}</div>
   </div>
   <div class="sceneTools">
@@ -1221,7 +1226,7 @@ function render() {
   lastLitSnapshot = { day, all: computeStats(items).all };
   const shouldEnter = animateNextView && !reduceMotion.matches;
   animateNextView = false;
-  main.innerHTML = `<div class="wrap">${hero(greetingText(), items)}${storage ? "" : "<p>Saving is unavailable. Export your entries before leaving.</p>"}<div class="viewStage ${shouldEnter ? "entering" : ""}">${{ today: dashboard, week: weekView, garden: gardenView, journal: journalView, shelf: shelfView, money: moneyView, vision: visionView, project: projectView, reset: resetView }[view](items)}</div></div>`;
+  main.innerHTML = `<div class="wrap">${hero(greetingText(), items)}${storage ? "" : "<p>Saving is unavailable. Export your entries before leaving.</p>"}<div class="viewStage ${shouldEnter ? "entering" : ""}">${{ today: dashboard, week: weekView, garden: gardenView, journal: journalView, shelf: shelfView, money: moneyView, vision: visionView, project: projectView, reset: resetView, manual: manualView }[view](items)}</div></div>`;
   draw();
   initSleep();
   positionLights();
@@ -1746,7 +1751,7 @@ function showCapture() {
   captureChoice = 0;
   open(
     "Quick capture",
-    `<div id="capture">${icon("sparkles")}<input autofocus aria-label="Quick capture" autocomplete="off" maxlength="180" placeholder="Dinner with Maya Friday 7pm…" value="${esc(draft)}"><button aria-label="Add entry" class="add">${icon("plus")}</button></div><div id="capturePreview" class="capturePreview" aria-live="polite" hidden></div><div class="captureFoot"><span><kbd>Enter</kbd> to add · <kbd>Esc</kbd> to dismiss</span></div><p class="captureHint">Try “Piano Friday 3pm”, “metro ₹60”, “coffee 150” or “drank 2 glasses of water”.</p>`,
+    `<div id="capture">${icon("sparkles")}<input autofocus aria-label="Quick capture" autocomplete="off" maxlength="180" placeholder="Piano Friday 3pm, metro ₹60, or read 15 pages…" value="${esc(draft)}"><button aria-label="Add entry" class="add">${icon("plus")}</button></div><div id="capturePreview" class="capturePreview" aria-live="polite" hidden></div><div class="captureFoot"><span><kbd>Enter</kbd> add · <kbd>Esc</kbd> close</span></div>`,
     () => capture({ preventDefault() {} }),
   );
   const input = $("#capture input");
@@ -1806,7 +1811,7 @@ function pomodoroCard(list, d) {
       : `${sessions} ${sessions === 1 ? "session" : "sessions"} · ${minsToday}m ${day === today() ? "today" : "logged"}`;
   return `<section class="card pomoCard ${snap.running ? "isRunning" : ""}">
     <div class="row">
-      <div><h2>${icon("timer")}Focus</h2><p>${sessions || (snap.active && snap.startedDay !== day) ? crossDayNote : "Pomodoro focus timer"}</p></div>
+      <div><h2>${icon("timer")}Focus</h2>${sessions || (snap.active && snap.startedDay !== day) ? `<p>${crossDayNote}</p>` : ""}</div>
       <div class="inline">
         ${ic("pomoSettings", "Focus timer settings", "sliders-horizontal", "circle tinted")}
         ${ic("pomoSound", soundOn ? "Mute focus chime" : "Enable focus chime", soundOn ? "volume-2" : "volume-x", "circle tinted " + (soundOn ? "" : "isMuted"), "", `aria-pressed="${!soundOn}"`)}
@@ -1971,15 +1976,15 @@ function dashboard(items) {
  <div class="tiles">${items.map((a, i) => { const prog = a.progress ?? (a.on ? 1 : 0); const hue = a.color || colors[i % 8]; return `<div class="tileSlot"><button type="button" data-do="${a.action}" data-id="${esc(a.id)}" aria-label="${esc(a.label)}" aria-pressed="${a.on}" class="tile ${a.on ? "marked" : ""} ${prog > 0 && prog < 1 ? "partial" : ""}" data-idx="${i}" data-key="${esc(a.key || "")}" style="--hue:${hue};--fill:${prog}">${isMeadow ? '<span class="tileFill" aria-hidden="true"></span>' : ""}<div class="tileTop"><span class="stamp">${icon(a.on ? "check" : a.icon)}</span><span class="tileStreak" ${a.streakCount > 0 ? "" : "hidden"}>${a.streakCount > 0 ? icon("flame") + `<span>${a.streakCount}</span>` : ""}</span></div><span class="caption">${esc(a.title)}<small>${esc(a.info)}</small></span>${isMeadow ? miniBloom(i, a.on, "tileBloom", hue) : jewel(i, a.on, hue)}</button>${btn(a.editDo, a.editLabel, icon(a.type === "habit" ? "pencil" : "sliders-horizontal"), "tileEdit", a.editId)}</div>`; }).join("")}${btn("newHabit", "Add a habit", icon("plus") + "New habit", "tile another")}</div>
  </section>
  <section class="card water ${waterHidden ? "isDimmed" : ""}"><div class="row"><div><h2>Drink water</h2><p>${w} of ${wGoal} glasses</p></div>${ic("manageHabits", "Set daily water goal", "sliders-horizontal", "circle tinted", "water")}</div>
- <div class="mobileWidgetRow">${btn("openWidget", "Open interactive glass", `${icon("droplets")}<span><strong>${w} / ${wGoal} glasses</strong><small>${w >= wGoal ? "Goal reached" : "Tap to open glass"}</small></span>`, "mwOpen", "water")}${btn("pour", "Pour one glass", icon("plus") + "Pour", "soft mwQuick")}</div>
+ <div class="mobileWidgetRow">${btn("openWidget", "Open interactive glass", `${icon("droplets")}<span><strong>${w} / ${wGoal} glasses</strong>${w >= wGoal ? "<small>Goal reached</small>" : ""}</span>`, "mwOpen", "water")}${btn("pour", "Pour one glass", icon("plus") + "Pour", "soft mwQuick")}</div>
  <div class="well">${glass(w, wGoal)}</div>
  <div class="pourrow">${ic("less", "Remove a glass", "minus", "circle tinted")}${btn("pour", "Add one glass", icon("plus") + " Pour a glass", "pour")}</div></section>
  <section class="card tasks">${heading("list-checks", "Priority & tasks", `<div class="inline"><div class="miniTabs" role="tablist" aria-label="Task filter">${btn("taskFilter", "All tasks", "All", "miniTab " + (taskFilter === "all" ? "active" : ""), "all")}${btn("taskFilter", "Priority tasks", "Priority", "miniTab " + (taskFilter === "priority" ? "active" : ""), "priority")}</div>${ic("newTask", "New task", "plus", "circle tinted")}</div>`)}
- <div class="tasklist">${shownList.map((t) => taskRow(t)).join("") || `<p>${taskFilter === "priority" ? "No prioritized tasks yet — tap any dot or add a top priority." : "A little room to plan your day."}</p>`}</div>
+ <div class="tasklist">${shownList.map((t) => taskRow(t)).join("") || `<p>${taskFilter === "priority" ? "No priority tasks" : "Nothing planned yet"}</p>`}</div>
  <div class="taskFoot"><span class="count">${done} of ${list.length} done</span>${btn("newPriority", "Add a priority task", icon("star") + "Add priority", "textbutton")}</div></section>
  ${pomodoroCard(list, d)}
  <section class="card sleep">${heading("moon", "Sleep", ic("rest", "Enter sleep time", "pencil", "circle tinted"))}
- <div class="mobileWidgetRow">${btn("openWidget", "Open sleep moon arc", `${icon("moon")}<span><strong>${d.sleep == null ? "No sleep logged" : displayTime(d.sleep)}</strong><small>Tap to drag moon arc</small></span>`, "mwOpen", "sleep")}${btn("rest", "Edit sleep", "Log", "soft mwQuick")}</div>
+ <div class="mobileWidgetRow">${btn("openWidget", "Open sleep moon arc", `${icon("moon")}<span><strong>${d.sleep == null ? "Log sleep" : displayTime(d.sleep)}</strong></span>`, "mwOpen", "sleep")}${btn("rest", "Edit sleep", "Log", "soft mwQuick")}</div>
  <div class="night">${sleep(d.sleep)}</div>
  <div class="sleepweek">${Array.from({ length: 7 }, (_, i) => {
    const dt = add(day, i - 6),
@@ -1992,12 +1997,12 @@ function dashboard(items) {
      dt,
    );
  }).join("")}</div></section>
- <section class="card moods">${heading("smile", "Mood tracker", "", "journal")}
- <div class="mobileWidgetRow">${btn("feel", "Open mood & feelings picker", `${icon("smile")}<span><strong>${esc(curMood)}</strong><small>${tagCount ? tagCount + " feeling tags" : d.note?.trim() ? "Journal note added" : "Tap to check in"}</small></span>`, "mwOpen")}${btn("note", "Write journal note", icon("pen-line") + "Note", "soft mwQuick")}</div>
- ${faces(d.mood)}${moodTagsHtml(d.tags)}${btn("note", "Write a journal entry", icon("pen-line") + esc(d.note || "Write a little note…"), "noteline")}</section>
- <section class="card reading">${heading("book-open", "Bookshelf", `<div class="inline">${unfinishedCount > 1 ? btn("shelf", "Switch active read", "Switch", "textbutton") : ""}${ic("addBook", "Add a book", "plus", "circle tinted")}</div>`, "shelf")}${current ? bookRow(current) : btn("addBook", "Add a book", icon("plus") + "Add your current read", "soft")}</section>
+ <section class="card moods">${heading("smile", "Mood", "", "journal")}
+ <div class="mobileWidgetRow">${btn("feel", "Open mood & feelings picker", `${icon("smile")}<span><strong>${esc(curMood)}</strong>${tagCount ? `<small>${tagCount} ${tagCount === 1 ? "tag" : "tags"}</small>` : ""}</span>`, "mwOpen")}${btn("note", "Write journal note", icon("pen-line") + "Note", "soft mwQuick")}</div>
+ ${faces(d.mood)}${moodTagsHtml(d.tags)}${btn("note", "Write a journal entry", icon("pen-line") + esc(d.note || "Add a note…"), "noteline")}</section>
+ <section class="card reading">${heading("book-open", "Bookshelf", `<div class="inline">${unfinishedCount > 1 ? btn("shelf", "Switch active read", "Switch", "textbutton") : ""}${ic("addBook", "Add a book", "plus", "circle tinted")}</div>`, "shelf")}${current ? bookRow(current) : btn("addBook", "Add a book", icon("plus") + "Add a book", "soft")}</section>
  <section class="card moneyCard">${heading("wallet", "Money", ic("expense", "Log expense", "plus", "circle tinted"), "money")}${balance()}</section>
- <section class="card breathingCard">${heading("wind", "Breathing")}<p>${d.breath ? d.breath + " mindful minutes" : "Take a minute for yourself."}</p>${state.breathQuote?.trim() ? `<blockquote class="cardQuote">“${esc(state.breathQuote.trim())}”</blockquote>` : ""}${btn("breathe", "Breathe for a minute", icon("play") + "Start a minute", "soft")}</section>
+ <section class="card breathingCard">${heading("wind", "Breathing")}${d.breath ? `<p>${d.breath} mindful ${d.breath === 1 ? "minute" : "minutes"}</p>` : ""}${state.breathQuote?.trim() ? `<blockquote class="cardQuote">“${esc(state.breathQuote.trim())}”</blockquote>` : ""}${btn("breathe", "Breathe for a minute", icon("play") + "Start a minute", "soft")}</section>
  </div>`;
 }
 
@@ -2052,7 +2057,7 @@ function sleep(v) {
  <path d="M31 117A104 94 0 0 1 239 117" fill="none" stroke="currentColor" stroke-width="9" opacity=".24" stroke-linecap="round"/><path id="sleepProgress" d="M31 117A104 94 0 0 1 239 117" fill="none" pathLength="12" stroke="#d9c4ff" stroke-width="9" stroke-linecap="round" stroke-dasharray="${v ?? 0} 20"/>
  <g fill="currentColor" opacity=".78"><path id="star" d="M0 -7Q1 -1 6 0Q1 1 0 7Q-1 1 -6 0Q-1 -1 0 -7" transform="translate(78,70)"/><use href="#star" x="112" y="5"/><use href="#star" x="-42" y="-36"/><circle cx="116" cy="51" r="1.6"/><circle cx="209" cy="23" r="2.5"/></g>
  <g id="moonThumb" transform="translate(${x},${y})"><circle r="23" fill="#d1cbff" opacity=".3"/><path d="M-3 -17A17 17 0 1 0 17 5A17 17 0 0 1 -3 -17" stroke="#fff" fill="#f7f4ff" style="filter:drop-shadow(0 0 6px #dbcbff)" stroke-width="1.3"/></g></svg>
- <strong id="sleepReadout">${v == null ? "– h – m" : displayTime(v)}</strong><small>Drag moon or use arrow keys</small>`;
+ <strong id="sleepReadout">${v == null ? "– h – m" : displayTime(v)}</strong><small>Drag or arrow keys</small>`;
 }
 
 function updateSleepVisual(v) {
@@ -2211,8 +2216,7 @@ function weekToolbar() {
 }
 
 function weekCompact(queue) {
-  return `<div class="bucketWrap"><div class="row"><h2>Unscheduled</h2><span class="count">${queue.length} ${queue.length === 1 ? "item" : "items"}</span></div><div class="bucket" data-drop="">${queue.map((t) => taskRow(t, true)).join("") || "<p>Keep an idea here until you find time for it.</p>"}</div></div>
-  <p class="weekHint">Drag a task to a day, tap its calendar icon to reschedule with keyboard or touch, or tap its title to edit.</p>
+  return `<div class="bucketWrap"><div class="row"><h2>Unscheduled</h2><span class="count">${queue.length}</span></div><div class="bucket" data-drop="">${queue.map((t) => taskRow(t, true)).join("") || "<p>No unscheduled tasks</p>"}</div></div>
   <div class="week">${Array.from({ length: 7 }, (_, i) => {
     const d = add(monday(day), i);
     return `<section data-drop="${d}" class="${d === today() ? "current" : ""}"><div class="row">${btn("goto", "Open " + d, fmt(d, { weekday: "short", day: "numeric" }), "link", d)}${ic("newTask", "Plan " + d, "plus", "circle", d)}</div>${tasks(
@@ -2264,8 +2268,7 @@ function weekTimeGrid(queue) {
       ? ((nowMins - startH * 60) / 60) * HOUR_PX
       : null;
 
-  return `<div class="bucketWrap compactBucket"><div class="row"><h2>Unscheduled</h2><span class="count">${queue.length} ${queue.length === 1 ? "item" : "items"}</span></div><div class="bucket" data-drop="">${queue.map((t) => taskRow(t, true)).join("") || "<p>Drag tasks here to unschedule, or drag them onto any time slot below.</p>"}</div></div>
-  <p class="weekHint">${snap ? "Snapping to 15-minute intervals." : "Free 5-minute placement."} Drag a block to reschedule, click an empty slot to add, or press Move then Arrow keys to move with the keyboard.</p>
+  return `<div class="bucketWrap compactBucket"><div class="row"><h2>Unscheduled</h2><span class="count">${queue.length}</span></div><div class="bucket" data-drop="">${queue.map((t) => taskRow(t, true)).join("") || "<p>No unscheduled tasks</p>"}</div></div>
   <div class="timegridScroll" data-start-h="${startH}" data-end-h="${endH}" data-hour-px="${HOUR_PX}">
     <div class="timegridHead">
       <div class="timeCorner">Time</div>
@@ -2385,10 +2388,10 @@ function weekAgenda(queue) {
     <div class="agendaList">
       ${timed.map(agendaCard).join("")}
       ${untimed.length ? `<h3 class="agendaSub">Anytime</h3>${untimed.map(agendaCard).join("")}` : ""}
-      ${!dayTasks.length ? `<div class="agendaEmpty"><p>This day is open. Add a task or pull one from your bucket below.</p></div>` : ""}
+      ${!dayTasks.length ? `<div class="agendaEmpty"><p>No tasks scheduled</p></div>` : ""}
     </div>
     <div class="bucketWrap agendaBucket">
-      <div class="row"><h2>Unscheduled bucket</h2><span class="count">${queue.length}</span></div>
+      <div class="row"><h2>Unscheduled</h2><span class="count">${queue.length}</span></div>
       ${
         queue.length
           ? `<div class="agendaQueue">${queue
@@ -2404,7 +2407,7 @@ function weekAgenda(queue) {
                 </div>`,
               )
               .join("")}</div>`
-          : "<p>Nothing waiting in the bucket.</p>"
+          : "<p>No unscheduled tasks</p>"
       }
     </div>
   </div>`;
@@ -2643,7 +2646,7 @@ function gardenView() {
   const activeHabits = state.habits.filter((h) => !h.hidden && !h.archived);
   const hiddenHabits = state.habits.filter((h) => h.hidden || h.archived);
   const curToday = today();
-  return `<div class="row topbar"><p>Every seven check-ins earn a rest day for that habit. Rest days cover missed days automatically.</p><div class="inline">${btn("manageHabits", "Manage order and daily trackers", icon("sliders-horizontal") + "Manage & trackers", "soft")}${btn("newHabit", "New habit", icon("plus") + "New habit", "primary")}</div></div><div class="grid">${activeHabits
+  return `<div class="row topbar gardenTopBar"><div class="inline">${btn("manageHabits", "Manage habits and trackers", icon("sliders-horizontal") + "Manage", "soft")}${btn("newHabit", "New habit", icon("plus") + "New habit", "primary")}</div></div><div class="grid">${activeHabits
     .map((h) => {
       const s = streak(h.days, day);
       const tended = h.days.includes(day);
@@ -2668,9 +2671,9 @@ function gardenView() {
         "",
       )}</div>${btn("log", "Toggle " + h.title, tended ? icon("check") + "Tended today" : "Tend this habit", tended ? "soft tendedBtn" : "soft", h.id)}</section>`;
     })
-    .join("") || `<section class="card full emptyCard"><h2>No visible habits</h2><p>Create a habit or restore a hidden one in Manage & trackers.</p>${btn("manageHabits", "Manage habits", "Open Manage", "soft")}</section>`}</div>${
+    .join("") || `<section class="card full emptyCard"><h2>No visible habits</h2>${btn("manageHabits", "Manage habits", "Manage", "soft")}</section>`}</div>${
       hiddenHabits.length
-        ? `<section class="card full hiddenHabitsCard"><div class="row"><div><h2>Hidden / archived habits</h2><p>Check-in streaks and history are safely preserved while hidden from Today.</p></div>${btn("manageHabits", "Manage all habits & trackers", "Manage", "soft")}</div><div class="hiddenHabitList">${hiddenHabits
+        ? `<section class="card full hiddenHabitsCard"><div class="row"><h2>Hidden habits</h2>${btn("manageHabits", "Manage habits", "Manage", "soft")}</div><div class="hiddenHabitList">${hiddenHabits
             .map(
               (h) =>
                 `<div class="hiddenHabitRow"><span>${esc(h.title)} · ${streak(h.days, day).total} check-ins</span><div class="inline">${btn("toggleHideTracker", "Restore " + h.title, "Restore", "soft", `habit:${h.id}`)}${btn("habit", "Edit " + h.title, "Edit", "soft", h.id)}</div></div>`,
@@ -2710,7 +2713,7 @@ function journalView() {
     );
 
   return `<div class="grid">
-    <section class="card half moods">${heading("heart", "How was your day?")}${faces(d.mood)}${moodTagsHtml(d.tags)}${btn("note", "Edit note", icon("pen-line") + esc(d.note || "Write a little note…"), "noteline")}</section>
+    <section class="card half moods">${heading("heart", "How was your day?")}${faces(d.mood)}${moodTagsHtml(d.tags)}${btn("note", "Edit note", icon("pen-line") + esc(d.note || "Add a note…"), "noteline")}</section>
     <section class="card half">${heading("moon", "Sleep this week")}<div class="chart">${Array.from(
       { length: 7 },
       (_, i) => {
@@ -2865,7 +2868,7 @@ function shelfView() {
             b.id,
           )}</div>`;
         })
-        .join("") || `<p class="shelfEmpty">${shelfFilter === "all" ? "Put your first book on the shelf to see it in 3D." : "No books in this shelf tab yet."}</p>`
+        .join("") || `<p class="shelfEmpty">${shelfFilter === "all" ? "No books yet" : "No books here"}</p>`
     }</div>
     <div class="shelfPlank" aria-hidden="true"></div>
   </div>
@@ -2985,7 +2988,7 @@ function visionView() {
               </article>`;
             })
             .join("")}</div>`
-        : `<section class="card full visionEmpty"><h2>Create your vision board</h2><p>Pin photos, affirmations, and meaningful goals for ${yearLabel}. Your board stays private and offline on your device.</p>${btn("goal", "Pin your first vision", icon("image-plus") + "Pin your first vision", "primary")}</section>`
+        : `<section class="card full visionEmpty"><h2>Vision board</h2><p>Pin goals, photos, or milestones for ${yearLabel}.</p>${btn("goal", "Pin a vision", icon("image-plus") + "Pin vision", "primary")}</section>`
     }`;
   }
 
@@ -3000,9 +3003,8 @@ function visionView() {
     return `${headerBar}
     <section class="card yearBoardHero">
       <div class="ybHead">
-        <span class="ybKicker">The year ahead</span>
         <strong class="ybYear">${yearLabel}</strong>
-        <p>${activeGoals} ${activeGoals === 1 ? "goal" : "goals"}, ${doneGoals} done. One small step at a time.</p>
+        <p>${activeGoals} ${activeGoals === 1 ? "goal" : "goals"} · ${doneGoals} done</p>
       </div>
       ${
         groups.length
@@ -3059,7 +3061,7 @@ function visionView() {
         </section>`;
       })
       .join("") ||
-    '<section class="card full"><h2>What would you like to make happen?</h2><p>Pick one meaningful goal, say why it matters, and break it into small checkable milestones.</p></section>'
+    '<section class="card full"><h2>Goals</h2><p>Add a goal and break it into checkable steps.</p></section>'
   }</div>`;
 }
 
@@ -3096,6 +3098,27 @@ function resetView() {
       ),
     r = hasDraft ? draft : saved;
   return `<section class="card">${heading("rotate-ccw", "Week of " + fmt(id))}${hasDraft ? `<div class="resetDraftBar"><span>Unsaved draft restored</span>${btn("discardResetDraft", "Discard unsaved draft", "Discard draft", "textbutton", id)}</div>` : ""}<form id="resetForm" data-week="${id}">${["What went well?", "What can wait?", "What’s next?"].map((q, i) => `<label>${q}<textarea name="q${i}" maxlength="1400">${esc(r["q" + i])}</textarea></label>`).join("")}${submit("Save reflection")}</form></section>`;
+}
+
+function manualView() {
+  const openId = manualOpenTopic || MANUAL_TOPICS[0].id;
+  return `<section class="card manualCard" aria-label="Daybloom Manual">
+    <div class="manualList">
+      ${MANUAL_TOPICS.map(
+        (t) => `<details class="manualTopic" data-topic="${esc(t.id)}" ${t.id === openId ? "open" : ""}>
+          <summary class="manualSummary">
+            <span class="manualIcon">${icon(t.icon)}</span>
+            <span class="manualTitleWrap">
+              <span class="manualTitle">${esc(t.title)}</span>
+              <small class="manualSub">${esc(t.summary)}</small>
+            </span>
+            <span class="manualChev" aria-hidden="true">${icon("chevron-down")}</span>
+          </summary>
+          <div class="manualBody">${t.body}</div>
+        </details>`,
+      ).join("")}
+    </div>
+  </section>`;
 }
 
 function forecastMetrics(mins, pgs) {
@@ -3229,7 +3252,7 @@ function projectView() {
   return `<div class="yearStudio">
     <section class="card yearCard craftCard">
       <div class="row">
-        <div><h2>Daily craft</h2><p>Music, art, or focused skill</p></div>
+        <h2>Daily craft</h2>
         <span class="yearBadge" id="minutesOut">${mins} min / day</span>
       </div>
       <div class="orbitWrap">
@@ -3272,7 +3295,7 @@ function projectView() {
 
     <section class="card yearCard readCard">
       <div class="row">
-        <div><h2>Daily reading</h2><p>Pages compounded over 365 days</p></div>
+        <h2>Daily reading</h2>
         <span class="yearBadge" id="pagesOut">${pgs} pages / day</span>
       </div>
       <div class="stackShowcase">
@@ -3657,9 +3680,9 @@ function manageHabits(focusTarget = "") {
       const isSceneLight = idx < 8;
       return `<div class="manageRow" data-mkey="${esc(k)}">
         <div class="manageMeta">
-          <span class="managePos ${isSceneLight ? "isScene" : ""}">${idx + 1}</span>
+          <span class="managePos ${isSceneLight ? "isScene" : ""}" title="${isSceneLight ? "Shown in scene lights" : "Today only"}">${idx + 1}</span>
           <span class="manageIcon" style="${meta.color ? `--ehue:${meta.color}` : ""}">${icon(meta.iconName)}</span>
-          <div><strong>${esc(meta.title)}</strong><small>${meta.kind} · ${isSceneLight ? "Shown in Today + Scene lights" : "Shown on Today (#9+)"}</small></div>
+          <div class="manageLabelCol"><strong>${esc(meta.title)}</strong>${isSceneLight ? `<small>Scene</small>` : ""}</div>
         </div>
         <div class="manageBtns">
           ${ic("moveTrackerItem", "Move " + meta.title + " up", "arrow-up", "circle tinted", `${k}|-1`, idx === 0 ? "disabled" : "")}
@@ -3678,7 +3701,7 @@ function manageHabits(focusTarget = "") {
       return `<div class="manageRow isHidden">
         <div class="manageMeta">
           <span class="manageIcon">${icon(meta.iconName)}</span>
-          <div><strong>${esc(meta.title)}</strong><small>${meta.kind} · Hidden from Today</small></div>
+          <div class="manageLabelCol"><strong>${esc(meta.title)}</strong></div>
         </div>
         <div class="manageBtns">
           ${btn("toggleHideTracker", "Show " + meta.title + " on Today", "Show", "soft", k)}
@@ -3689,21 +3712,23 @@ function manageHabits(focusTarget = "") {
     .join("");
 
   open(
-    "Manage habits & trackers",
-    `<p class="manageNote">The first 8 visible items power the floating pond lights or meadow flowers. Reordering or hiding never erases your streaks.</p>
-     <div class="waterGoalBox ${focusTarget === "water" ? "isHighlighted" : ""}">
-       <label>Daily water goal (glasses · 1–24)
+    "Manage habits",
+    `<div class="waterGoalBox ${focusTarget === "water" ? "isHighlighted" : ""}">
+       <label>Daily water goal (glasses)
          <div class="inline">
            <input id="waterGoalInput" type="number" min="1" max="24" value="${waterGoal}" required>
-           ${btn("saveWaterGoal", "Save daily water goal", "Update goal", "soft")}
+           ${btn("saveWaterGoal", "Save daily water goal", "Update", "soft")}
          </div>
        </label>
-       <small>Updating this applies from today onward; previously logged days keep their historical goal.</small>
      </div>
      <div class="manageSectionHead"><h3>Visible on Today</h3>${btn("newHabit", "Add new habit", icon("plus") + "New habit", "soft")}</div>
-     <div class="manageList">${activeRows || '<p class="emptyNote">No visible habits or trackers. Restore one below or create a habit.</p>'}</div>
-     ${hiddenRows ? `<div class="manageSectionHead"><h3>Hidden from Today</h3></div><div class="manageList">${hiddenRows}</div>` : ""}
-     <div class="actions">${btn("close", "Done", "Done", "primary")}</div>`,
+     <div class="manageList">${activeRows || '<p class="emptyNote">No visible habits.</p>'}</div>
+     ${hiddenRows ? `<div class="manageSectionHead"><h3>Hidden from Today</h3></div><div class="manageList">${hiddenRows}</div>` : ""}`,
+    () => modal.close(),
+    {
+      className: "manageHabitsDialog",
+      footer: `<div class="actions">${btn("manual", "Open habits guide", icon("book-open-text") + "Guide", "textbutton", "habits-streaks")}${btn("close", "Done", "Done", "primary")}</div>`,
+    },
   );
 }
 
@@ -3712,18 +3737,17 @@ function pomoSettings() {
   const snap = activePomoSnapshot();
   open(
     "Focus timer settings",
-    `${snap.active ? '<p class="manageNote">A timer session is active — saving updated durations will apply cleanly to your next session without resetting this one.</p>' : ""}
+    `${snap.active ? '<p class="manageNote">Active timer continues; new durations apply next.</p>' : ""}
     <div class="presetRow" role="group" aria-label="Timer presets">
-      ${btn("applyTimerPreset", "Classic 25m focus, 5m short, 15m long", "Classic 25 / 5 / 15", "soft", "25|5|15")}
-      ${btn("applyTimerPreset", "Deep work 50m focus, 10m short, 20m long", "Deep 50 / 10 / 20", "soft", "50|10|20")}
-      ${btn("applyTimerPreset", "Reset to defaults", "Reset defaults", "textbutton", "25|5|15")}
+      ${btn("applyTimerPreset", "Classic 25m focus, 5m short, 15m long", "25 / 5 / 15", "soft", "25|5|15")}
+      ${btn("applyTimerPreset", "Deep work 50m focus, 10m short, 20m long", "50 / 10 / 20", "soft", "50|10|20")}
+      ${btn("applyTimerPreset", "Reset to defaults", "Reset", "textbutton", "25|5|15")}
     </div>
     <div class="pair">
       ${field("Focus (min)", "focus", prefs.focus, "number", 'id="pomoFocusInput" required min="1" max="180"')}
       ${field("Short break (min)", "short", prefs.short, "number", 'id="pomoShortInput" required min="1" max="60"')}
     </div>
-    ${field("Long break (min)", "long", prefs.long, "number", 'id="pomoLongInput" required min="1" max="90"')}
-    ${submit("Save durations")}`,
+    ${field("Long break (min)", "long", prefs.long, "number", 'id="pomoLongInput" required min="1" max="90"')}`,
     async (v) => {
       const nextPrefs = {
         ...getTimerPrefs(),
@@ -3743,10 +3767,14 @@ function pomoSettings() {
       else syncPomoUI();
       notify(
         snap.active
-          ? "Saved · Applies cleanly on your next session"
+          ? "Saved · Applies next session"
           : `Saved (${nextPrefs.focus}/${nextPrefs.short}/${nextPrefs.long}m)`,
         { undo: true },
       );
+    },
+    {
+      className: "pomoSettingsDialog",
+      footer: `<div class="actions">${btn("close", "Cancel", "Cancel", "soft")}<button type="submit" class="primary">Save durations</button></div>`,
     },
   );
 }
@@ -4374,16 +4402,61 @@ function syncModeLabel(st) {
     case "offline":
       return st.pendingCount ? `Offline · ${st.pendingCount} pending` : "Offline";
     case "pending":
-      return `${st.pendingCount || 1} change${st.pendingCount === 1 ? "" : "s"} pending`;
+      return `${st.pendingCount || 1} pending`;
     case "auth_expired":
       return "Sign-in needed";
     case "error":
-      return "Sync retrying";
-    case "unconfigured":
-      return "Endpoint needed";
+      return "Retrying";
     default:
       return "Local only";
   }
+}
+
+function isDevConfigMode() {
+  try {
+    return new URLSearchParams(location.search).get("dev") === "1";
+  } catch {
+    return false;
+  }
+}
+
+function openDevServerConfig() {
+  const cfg = sync.getConfig();
+  open(
+    "Developer sync server",
+    `<div class="syncSetupFields">
+      <label>Project URL<input id="syncUrlInput" type="url" value="${esc(cfg?.supabaseUrl || "")}" placeholder="https://your-project.supabase.co" autocomplete="off"></label>
+      <label>Publishable key<input id="syncKeyInput" type="text" value="${esc(cfg?.supabaseAnonKey || "")}" placeholder="sb_publishable_..." autocomplete="off"></label>
+      <p class="formError" id="syncFormError" hidden role="alert"></p>
+    </div>`,
+    async () => {
+      const res = await sync.saveRuntimeConfig({
+        supabaseUrl: $("#syncUrlInput")?.value || "",
+        supabaseAnonKey: $("#syncKeyInput")?.value || "",
+      });
+      if (!res.ok) {
+        const err = $("#syncFormError");
+        if (err) {
+          err.hidden = false;
+          err.textContent = res.error;
+        }
+        return;
+      }
+      modal.close();
+      notify(res.cleared ? "Sync server disconnected" : "Sync server saved");
+      settings();
+    },
+    {
+      className: "devSyncDialog",
+      footer: `<div class="actions">${cfg ? `<button type="button" class="textbutton" id="syncClearConfigBtn">Disconnect</button>` : ""}${btn("close", "Cancel", "Cancel", "soft")}<button type="submit" class="primary" id="syncSaveConfigBtn">Save</button></div>`,
+    },
+  );
+  $("#syncClearConfigBtn")?.addEventListener("click", async () => {
+    await sync.saveRuntimeConfig({ supabaseUrl: "", supabaseAnonKey: "" });
+    modal.close();
+    notify("Sync server disconnected");
+    settings();
+  });
 }
 
 function renderAccountSyncSection() {
@@ -4391,62 +4464,49 @@ function renderAccountSyncSection() {
   const cfg = sync.getConfig();
   const signedIn = Boolean(st.userId);
   const statusBadge = `<span class="syncPill ${esc(st.mode || "local")}">${esc(syncModeLabel(st))}</span>`;
-  const configPanel = `<details class="syncSetupDetails" ${!cfg && signedIn ? "open" : ""}>
-    <summary>Cloud endpoint config (Supabase free plan)</summary>
-    <div class="syncSetupFields">
-      <p class="muted">Optional self-hosted Supabase URL &amp; public anon/publishable key. Stored locally per browser — never enter a <code>service_role</code> key.</p>
-      <label>Supabase Project URL<input id="syncUrlInput" type="url" value="${esc(cfg?.supabaseUrl || "")}" placeholder="https://your-ref.supabase.co" autocomplete="off"></label>
-      <label>Public Anon / Publishable Key<input id="syncKeyInput" type="text" value="${esc(cfg?.supabaseAnonKey || "")}" placeholder="eyJ..." autocomplete="off"></label>
-      <div class="inline">
-        <button type="button" class="soft" id="syncSaveConfigBtn">Save endpoint</button>
-        ${cfg ? `<button type="button" class="textbutton" id="syncClearConfigBtn">Disconnect server</button>` : ""}
-      </div>
-      <p class="formError" id="syncFormError" hidden role="alert"></p>
-    </div>
-  </details>`;
 
   if (signedIn) {
     const lastSyncText = st.lastSyncAt
-      ? `Last synced ${new Date(st.lastSyncAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-      : "Waiting for initial sync";
+      ? `Synced ${new Date(st.lastSyncAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+      : "Sync pending";
     const conflictsHtml =
       st.conflicts && st.conflicts.length
-        ? `<p class="syncConflictNote">${icon("circle-alert")}Merged ${st.conflicts.length} concurrent edit(s); text drafts preserved.</p>`
+        ? `<p class="syncConflictNote">${icon("circle-alert")}${st.conflicts.length} edit merged safely.</p>`
         : "";
-    return `<div class="accountSyncBox">
-      <div class="row"><h3>${icon("cloud")}Account &amp; sync</h3>${statusBadge}</div>
-      <p class="syncIdentity">Signed in as <strong>${esc(st.email || st.userId)}</strong> · <span>${esc(lastSyncText)}</span>${st.pendingCount ? ` · <strong>${st.pendingCount} queued</strong>` : ""}</p>
+    return `<section class="settingsSec accountSyncBox">
+      <div class="row"><h3>${icon("user")}Account</h3>${statusBadge}</div>
+      <p class="syncIdentity"><strong>${esc(st.email || st.userId)}</strong> · <span>${esc(lastSyncText)}</span>${st.pendingCount ? ` · <strong>${st.pendingCount} queued</strong>` : ""}</p>
       ${st.lastError ? `<p class="formError" role="alert">${esc(st.lastError)}</p>` : ""}
       ${conflictsHtml}
       <div class="inline">
-        <button type="button" class="soft" id="syncNowBtn" ${!cfg ? "disabled" : ""}>${icon("refresh-cw")}Sync now</button>
+        ${cfg ? `<button type="button" class="soft" id="syncNowBtn">${icon("refresh-cw")}Sync now</button>` : ""}
         <button type="button" class="soft" id="syncSignOutBtn">Sign out</button>
-        <button type="button" class="textbutton" id="syncDeleteCloudBtn">Delete cloud copy</button>
+        <button type="button" class="textbutton" id="syncDeleteCloudBtn">Manage data</button>
       </div>
-      ${configPanel}
-    </div>`;
+    </section>`;
   }
 
-  return `<div class="accountSyncBox">
-    <div class="row"><h3>${icon("cloud")}Account &amp; sync</h3>${statusBadge}</div>
-    <p class="muted">Optional free cross-device sync. Keep everything local-only on this browser, or sign in to sync across phone and desktop.</p>
-    ${
-      cfg
-        ? `<div class="syncAuthFields">
-            <label>Email<input id="syncEmailInput" type="email" placeholder="you@example.com" autocomplete="email"></label>
-            <label>Password <small class="muted">(for email+password; leave blank for magic link)</small><input id="syncPassInput" type="password" placeholder="At least 6 characters" autocomplete="current-password"></label>
-            <div class="inline syncAuthBtns">
-              <button type="button" class="soft" id="syncSignInBtn">Sign in</button>
-              <button type="button" class="soft" id="syncSignUpBtn">Create account</button>
-              <button type="button" class="textbutton" id="syncOtpBtn">Email magic link</button>
-            </div>
-            ${cfg.enableGoogleOAuth !== false ? `<button type="button" class="soft syncGoogleBtn" id="syncGoogleBtn">${icon("globe")}Continue with Google</button>` : ""}
-          </div>`
-        : `<p class="muted">No Supabase server connected yet — planner data stays privately in this browser unless you connect an endpoint below.</p>`
-    }
+  if (!cfg) {
+    return `<section class="settingsSec accountSyncBox">
+      <div class="row"><h3>${icon("user")}Account</h3>${statusBadge}</div>
+      <p class="muted">Sync isn’t enabled here. Your planner stays private on this device.</p>
+    </section>`;
+  }
+
+  return `<section class="settingsSec accountSyncBox">
+    <div class="row"><h3>${icon("user")}Account</h3>${statusBadge}</div>
+    <div class="syncAuthFields">
+      <label>Email<input id="syncEmailInput" type="email" placeholder="you@example.com" autocomplete="email"></label>
+      <label>Password<input id="syncPassInput" type="password" placeholder="At least 6 characters" autocomplete="current-password"></label>
+      <div class="inline syncAuthBtns">
+        <button type="button" class="soft" id="syncSignInBtn">Sign in</button>
+        <button type="button" class="soft" id="syncSignUpBtn">Create account</button>
+        <button type="button" class="textbutton" id="syncOtpBtn">Email link</button>
+      </div>
+      ${cfg.enableGoogleOAuth !== false ? `<button type="button" class="soft syncGoogleBtn" id="syncGoogleBtn">${icon("globe")}Continue with Google</button>` : ""}
+    </div>
     <p class="formError" id="syncFormError" hidden role="alert"></p>
-    ${configPanel}
-  </div>`;
+  </section>`;
 }
 
 function renderInstallPwaSection() {
@@ -4455,18 +4515,18 @@ function renderInstallPwaSection() {
     window.navigator.standalone === true;
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
   const isIos = /iPad|iPhone|iPod/i.test(ua);
-  return `<div class="installPwaBox">
-    <div class="row"><h3>${icon("smartphone")}App &amp; offline mode</h3><span class="syncPill ${isStandalone ? "synced" : "local"}">${isStandalone ? "Installed" : "PWA ready"}</span></div>
+  return `<section class="settingsSec installPwaBox">
+    <div class="row"><h3>${icon("smartphone")}Install App</h3>${isStandalone ? `<span class="syncPill synced">Installed</span>` : btn("manual", "Open installation guide", "Guide", "textbutton", "install")}</div>
     ${
       isStandalone
-        ? `<p class="muted">Running as an installed app. All 9 views and your local data remain available offline.</p>`
+        ? `<p class="muted">Installed for offline access.</p>`
         : deferredInstallPrompt
-          ? `<p class="muted">Install Daybloom on your home screen or desktop for faster launch and offline access.</p><button type="button" class="soft" id="installPwaBtn">${icon("download")}Install Daybloom app</button>`
+          ? `<button type="button" class="soft" id="installPwaBtn">${icon("download")}Install app</button>`
           : isIos
-            ? `<p class="muted">On iPhone/iPad Safari: tap the <strong>Share</strong> icon, then <strong>Add to Home Screen</strong>. Open it weekly so iOS keeps offline storage active.</p>`
-            : `<p class="muted">Use your browser’s <strong>Install app</strong> icon in the address bar or menu. Everything works offline even without installing.</p>`
+            ? `<p class="muted">In Safari: tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>.</p>`
+            : `<p class="muted">Use your browser’s <strong>Install</strong> button to keep Daybloom offline.</p>`
     }
-  </div>`;
+  </section>`;
 }
 
 function bindAccountSyncEvents() {
@@ -4476,25 +4536,10 @@ function bindAccountSyncEvents() {
     errEl.hidden = !msg;
     errEl.textContent = msg || "";
   };
-  $("#syncSaveConfigBtn")?.addEventListener("click", async () => {
-    const res = await sync.saveRuntimeConfig({
-      supabaseUrl: $("#syncUrlInput")?.value || "",
-      supabaseAnonKey: $("#syncKeyInput")?.value || "",
-    });
-    if (!res.ok) return showErr(res.error);
-    showErr("");
-    updateSyncSettingsUi();
-    notify("Cloud endpoint saved locally");
-  });
-  $("#syncClearConfigBtn")?.addEventListener("click", async () => {
-    await sync.saveRuntimeConfig({ supabaseUrl: "", supabaseAnonKey: "" });
-    updateSyncSettingsUi();
-    notify("Cloud endpoint disconnected");
-  });
   $("#syncSignInBtn")?.addEventListener("click", async () => {
     const email = $("#syncEmailInput")?.value || "";
     const pass = $("#syncPassInput")?.value || "";
-    if (!email || !pass) return showErr("Enter email and password (or use Email magic link).");
+    if (!email || !pass) return showErr("Enter email and password, or tap Email link.");
     showErr("");
     const res = await sync.signInWithPassword(email, pass);
     if (!res.ok && !res.cancelled) return showErr(res.error);
@@ -4525,7 +4570,7 @@ function bindAccountSyncEvents() {
   $("#syncNowBtn")?.addEventListener("click", async () => {
     const res = await sync.syncNow();
     if (!res.ok && res.error) notify(res.error);
-    else if (res.ok) notify("Synced with cloud");
+    else if (res.ok) notify("Synced");
     updateSyncSettingsUi();
   });
   $("#syncSignOutBtn")?.addEventListener("click", async () => {
@@ -4533,8 +4578,8 @@ function bindAccountSyncEvents() {
     if (res.needsConfirm) {
       open(
         "Unsynced changes pending",
-        `<p>You have <strong>${res.pendingCount} offline edit(s)</strong> not yet synced to your cloud account. Signing out while offline will discard those unsynced pending items from this device's cache.</p>` +
-          `<div class="actions">${btn("close", "Stay signed in", "Keep editing", "soft")}<button type="button" class="primary" id="confirmForceSignOut">Sign out &amp; discard pending</button></div>`,
+        `<p><strong>${res.pendingCount} offline edit(s)</strong> haven’t synced yet. Signing out now will discard them from this device.</p>` +
+          `<div class="actions">${btn("close", "Stay signed in", "Keep editing", "soft")}<button type="button" class="primary" id="confirmForceSignOut">Sign out anyway</button></div>`,
       );
       $("#confirmForceSignOut")?.addEventListener("click", async () => {
         modal.close();
@@ -4546,9 +4591,9 @@ function bindAccountSyncEvents() {
   });
   $("#syncDeleteCloudBtn")?.addEventListener("click", () => {
     open(
-      "Delete cloud copy?",
-      `<p>This permanently deletes your synchronized tables for this account from the cloud server and signs you out on this device. Export a JSON backup first if you want an offline copy.</p>` +
-        `<div class="actions">${btn("close", "Cancel", "Cancel", "soft")}<button type="button" class="danger" id="confirmDeleteCloud">Delete cloud data</button></div>`,
+      "Manage synced data",
+      `<p>Deleting your cloud copy permanently removes synced entries for this account and signs you out here. Export a backup first if you want a local file.</p>` +
+        `<div class="actions">${btn("close", "Cancel", "Cancel", "soft")}<button type="button" class="danger" id="confirmDeleteCloud">Delete cloud copy</button></div>`,
     );
     $("#confirmDeleteCloud")?.addEventListener("click", async () => {
       modal.close();
@@ -4573,46 +4618,34 @@ async function settings() {
   const sc = sceneKind();
   const ap = getAudioPrefs();
   const hasPre = (await store.hasPreRestoreBackup()).exists;
+  const hasSamples = state.tasks.concat(state.habits).some((t) => t.sample);
   open(
-    "Your planner",
-    field(
-      "First name",
-      "name",
-      state.profile,
-      "text",
-      'required maxlength="24"',
-    ) +
-      `<div class="sceneSetting"><span class="fileFieldLabel">Scene theme</span><div class="sceneSwitchRow" role="radiogroup" aria-label="Scene theme">${btn("setScene", "Koi pond scene", icon("droplets") + "<span>Koi pond</span>", "sceneOpt " + (sc === "pond" ? "active" : ""), "pond", `role="radio" aria-checked="${sc === "pond"}"`)}${btn("setScene", "Meadow home scene", icon("flower-2") + "<span>Meadow home</span>", "sceneOpt " + (sc === "meadow" ? "active" : ""), "meadow", `role="radio" aria-checked="${sc === "meadow"}"`)}</div></div>` +
+    "Settings",
+    `<section class="settingsSec">
+        <div class="row"><h3>${icon("palette")}Appearance</h3></div>
+        ${field("Name", "name", state.profile, "text", 'required maxlength="24"')}
+        <div class="sceneSetting"><span class="fileFieldLabel">Scene</span><div class="sceneSwitchRow" role="radiogroup" aria-label="Scene theme">${btn("setScene", "Koi pond scene", icon("droplets") + "<span>Koi pond</span>", "sceneOpt " + (sc === "pond" ? "active" : ""), "pond", `role="radio" aria-checked="${sc === "pond"}"`)}${btn("setScene", "Meadow home scene", icon("flower-2") + "<span>Meadow home</span>", "sceneOpt " + (sc === "meadow" ? "active" : ""), "meadow", `role="radio" aria-checked="${sc === "meadow"}"`)}</div></div>
+      </section>` +
       renderAccountSyncSection() +
-      renderInstallPwaSection() +
-      `<div class="audioSettingBox">
-        <div class="row"><h3>${icon("volume-2")}Sound & audio</h3><span class="audioVolBadge" id="audioVolLabel">${Math.round(ap.volume * 100)}%</span></div>
-        <label class="toggleCard compact"><input type="checkbox" id="audMasterMute" ${ap.masterMute ? "checked" : ""}><span class="toggleCopy"><strong>Master mute</strong><small>Silence all audio across focus & scenes</small></span><span class="switchPill" aria-hidden="true"><i></i></span></label>
-        <div class="audioChanRow"><label class="toggleCard compact"><input type="checkbox" id="audChime" ${ap.chimeEnabled ? "checked" : ""}><span class="toggleCopy"><strong>Focus & break chime</strong></span><span class="switchPill" aria-hidden="true"><i></i></span></label>${btn("testSound", "Test focus chime", icon("play") + "Test", "soft", "bell")}</div>
-        <div class="audioChanRow"><label class="toggleCard compact"><input type="checkbox" id="audSfx" ${ap.sfxEnabled ? "checked" : ""}><span class="toggleCopy"><strong>Meadow cat & cues</strong></span><span class="switchPill" aria-hidden="true"><i></i></span></label>${btn("testSound", "Test cat cue", icon("play") + "Test", "soft", "cat")}</div>
+      `<section class="settingsSec audioSettingBox">
+        <div class="row"><h3>${icon("volume-2")}Sound</h3><span class="audioVolBadge" id="audioVolLabel">${Math.round(ap.volume * 100)}%</span></div>
+        <label class="toggleCard compact"><input type="checkbox" id="audMasterMute" ${ap.masterMute ? "checked" : ""}><span class="toggleCopy"><strong>Master mute</strong></span><span class="switchPill" aria-hidden="true"><i></i></span></label>
+        <div class="audioChanRow"><label class="toggleCard compact"><input type="checkbox" id="audChime" ${ap.chimeEnabled ? "checked" : ""}><span class="toggleCopy"><strong>Focus chime</strong></span><span class="switchPill" aria-hidden="true"><i></i></span></label>${btn("testSound", "Test focus chime", icon("play") + "Test", "soft", "bell")}</div>
+        <div class="audioChanRow"><label class="toggleCard compact"><input type="checkbox" id="audSfx" ${ap.sfxEnabled ? "checked" : ""}><span class="toggleCopy"><strong>Meadow cues</strong></span><span class="switchPill" aria-hidden="true"><i></i></span></label>${btn("testSound", "Test meadow cue", icon("play") + "Test", "soft", "cat")}</div>
         <label class="audioVolLabel">Volume<input id="audVolume" type="range" min="0" max="100" value="${Math.round(ap.volume * 100)}"></label>
-        <small class="audioHonestNote">Background music / ambience tracks are not bundled in this offline build — timers & wellness cues work cleanly silently or with bell chime.</small>
-      </div>` +
-      '<p>Entries stay in this browser. Export a backup before clearing site data or moving devices.</p><div class="inline">' +
-      btn("export", "Export backup", "Export backup", "soft") +
-      btn("import", "Restore backup", "Restore", "soft") +
-      (hasPre
-        ? btn(
-            "revertBackup",
-            "Revert last restore",
-            "Revert last restore",
-            "textbutton",
-          )
-        : "") +
-      '</div><input hidden type="file" id="restore" accept=".json">' +
-      (state.tasks.concat(state.habits).some((t) => t.sample)
-        ? btn(
-            "clear",
-            "Remove sample entries",
-            "Remove untouched examples",
-            "textbutton",
-          )
-        : ""),
+      </section>` +
+      `<section class="settingsSec">
+        <div class="row"><h3>${icon("shield-check")}Data &amp; Privacy</h3>${btn("manual", "Open backup guide", "Manual", "textbutton", "backup-troubleshooting")}</div>
+        <div class="inline">
+          ${btn("export", "Export backup", "Export backup", "soft")}
+          ${btn("import", "Restore backup", "Restore", "soft")}
+          ${hasPre ? btn("revertBackup", "Revert last restore", "Revert restore", "textbutton") : ""}
+          ${hasSamples ? btn("clear", "Remove sample entries", "Remove examples", "textbutton") : ""}
+          ${isDevConfigMode() ? btn("devSyncConfig", "Configure sync server", "Developer server", "textbutton") : ""}
+        </div>
+        <input hidden type="file" id="restore" accept=".json">
+      </section>` +
+      renderInstallPwaSection(),
     (v) => {
       const nextName = v.name.trim() || "Sai";
       const prevName = state.profile;
@@ -4622,11 +4655,11 @@ async function settings() {
       mutateState("Rename profile", (draft) => {
         draft.profile = nextName;
       });
-      finish("Profile updated", { undo: true });
+      finish("Settings saved", { undo: true });
     },
     {
       className: "settingsDialog",
-      footer: `<div class="actions">${btn("close", "Close settings", "Cancel", "soft")}<button type="submit" class="primary">Save settings</button></div>`,
+      footer: `<div class="actions">${btn("close", "Close settings", "Cancel", "soft")}<button type="submit" class="primary">Save</button></div>`,
     },
   );
   const saveAudioUi = async () => {
@@ -4812,15 +4845,20 @@ document.addEventListener("click", async (e) => {
     case "today":
       day = today();
       return navigate(a);
+    case "manual":
+      manualOpenTopic = id || "";
+      return navigate("manual");
+    case "devSyncConfig":
+      return openDevServerConfig();
     case "more":
       return open(
-        "More to explore",
+        "More",
         '<div class="more">' +
           Object.entries(extras)
             .map(([k, [i, s]]) => btn(k, s, icon(i) + s, "soft"))
             .join("") +
-          btn("manageHabits", "Manage habits & trackers", icon("sliders-horizontal") + "Manage habits", "soft") +
-          btn("settings", "Settings & audio", icon("settings") + "Settings & sync", "soft") +
+          btn("manageHabits", "Manage habits", icon("sliders-horizontal") + "Manage habits", "soft") +
+          btn("settings", "Settings", icon("settings") + "Settings", "soft") +
           "</div>",
       );
     case "openWidget":
@@ -5840,7 +5878,7 @@ render();
 updateRailSyncBadge();
 
 if (typeof window !== "undefined") {
-  window.__daybloom = { store, sync, getState: () => state };
+  window.__daybloom = { store, sync, getState: () => state, openDevServerConfig };
 }
 
 if ("serviceWorker" in navigator) {

@@ -15,14 +15,15 @@ test.describe("Phase 3: Local-First Sync, Multi-Account RLS Isolation, Offline O
   });
 
   async function configureEndpointAndSignUp(page, email, password, mergeChoice = "merge") {
+    // Configure test sync backend via separate developer dialog (never exposed inside normal Account UI)
+    await page.evaluate(
+      async ({ url, key }) => {
+        await window.__daybloom.sync.saveRuntimeConfig({ supabaseUrl: url, supabaseAnonKey: key });
+      },
+      { url: mockUrl, key: MOCK_ANON_KEY },
+    );
     await page.locator('[data-do="settings"]').first().click();
-    await expect(page.locator("dialog")).toContainText("Account & sync");
-
-    // Expand endpoint setup panel & enter local mock server public endpoint + anon key
-    await page.locator(".syncSetupDetails summary").click();
-    await page.locator("#syncUrlInput").fill(mockUrl);
-    await page.locator("#syncKeyInput").fill(MOCK_ANON_KEY);
-    await page.locator("#syncSaveConfigBtn").click();
+    await expect(page.locator("dialog")).toContainText("Account");
     await expect(page.locator("#syncEmailInput")).toBeVisible();
 
     await page.locator("#syncEmailInput").fill(email);
@@ -45,11 +46,14 @@ test.describe("Phase 3: Local-First Sync, Multi-Account RLS Isolation, Offline O
   }
 
   async function configureEndpointAndSignIn(page, email, password, mergeChoice = "cloud") {
+    await page.evaluate(
+      async ({ url, key }) => {
+        await window.__daybloom.sync.saveRuntimeConfig({ supabaseUrl: url, supabaseAnonKey: key });
+      },
+      { url: mockUrl, key: MOCK_ANON_KEY },
+    );
     await page.locator('[data-do="settings"]').first().click();
-    await page.locator(".syncSetupDetails summary").click();
-    await page.locator("#syncUrlInput").fill(mockUrl);
-    await page.locator("#syncKeyInput").fill(MOCK_ANON_KEY);
-    await page.locator("#syncSaveConfigBtn").click();
+    await expect(page.locator("#syncEmailInput")).toBeVisible();
 
     await page.locator("#syncEmailInput").fill(email);
     await page.locator("#syncPassInput").fill(password);
@@ -111,11 +115,13 @@ test.describe("Phase 3: Local-First Sync, Multi-Account RLS Isolation, Offline O
       await expect(page1.locator(".tasks")).toContainText("Real migrated task");
 
       // Sign up Account A on Device 1 -> triggers explicit Merge modal!
+      await page1.evaluate(
+        async ({ url, key }) => {
+          await window.__daybloom.sync.saveRuntimeConfig({ supabaseUrl: url, supabaseAnonKey: key });
+        },
+        { url: mockUrl, key: MOCK_ANON_KEY },
+      );
       await page1.locator('[data-do="settings"]').first().click();
-      await page1.locator(".syncSetupDetails summary").click();
-      await page1.locator("#syncUrlInput").fill(mockUrl);
-      await page1.locator("#syncKeyInput").fill(MOCK_ANON_KEY);
-      await page1.locator("#syncSaveConfigBtn").click();
       await page1.locator("#syncEmailInput").fill("alice@example.com");
       await page1.locator("#syncPassInput").fill("secret123");
       await page1.locator("#syncSignUpBtn").click();

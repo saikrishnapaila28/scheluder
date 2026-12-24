@@ -1399,8 +1399,9 @@ textarea {
   overflow: auto;
 }
 dialog #toast {
-  bottom: 6px;
-  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  bottom: auto;
+  position: fixed;
 }
 .moonlight {
   display: none;

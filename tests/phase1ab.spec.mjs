@@ -23,9 +23,9 @@ test.describe("Phase 1A & 1B: Habits, Trackers, Focus Timer, and Breathing", () 
     await expect(page.locator(`.tile[data-id="${moveHabitId}"]`)).toContainText("Morning Mobility");
     await expect(page.locator(`.tile[data-id="${moveHabitId}"]`)).toHaveClass(/marked/);
 
-    // Open Manage & trackers from Today
+    // Open Manage from Today
     await page.locator('[data-do="manageHabits"]').first().click();
-    await expect(page.locator("dialog")).toContainText("Manage habits & trackers");
+    await expect(page.locator("dialog")).toContainText("Manage habits");
 
     // Change daily water target from 8 -> 10 after seeding a past day with 8 glasses
     const yesterdayLocal = await page.evaluate(async () => {
@@ -101,7 +101,7 @@ test.describe("Phase 1A & 1B: Habits, Trackers, Focus Timer, and Breathing", () 
     await pageA.locator(".pomoCard .pomoToggleBtn").click();
     await expect(pageA.locator(".pomoCard")).toHaveClass(/isRunning/);
     await pageA.locator('[data-do="pomoSettings"]').click();
-    await expect(pageA.locator("dialog")).toContainText("without resetting this one");
+    await expect(pageA.locator("dialog")).toContainText("apply next");
     await pageA.locator("#pomoFocusInput").fill("30");
     await pageA.locator("dialog button.primary").click();
     // Still running near 50:00!
@@ -190,6 +190,6 @@ test.describe("Phase 1A & 1B: Habits, Trackers, Focus Timer, and Breathing", () 
 
     // Close early without finishing -> logs ZERO breathing minutes
     await page.locator("dialog [data-do='close']").click();
-    await expect(page.locator(".breathingCard")).toContainText("Take a minute for yourself.");
+    await expect(page.locator(".breathingCard")).not.toContainText("mindful minute");
   });
 });

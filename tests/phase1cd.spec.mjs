@@ -43,10 +43,10 @@ test.describe("Phase 1C & 1D: AudioManager, Edit Habit Polish, Add Book, Reading
     await pomoMute.click();
     await expect(page.locator("#toast")).toContainText("muted");
 
-    // Open Settings -> Sound & Audio
+    // Open Settings -> Sound (zero fake ambience/music controls in Settings)
     await page.locator('[data-do="settings"]').first().click();
     await expect(page.locator(".audioSettingBox")).toContainText("Master mute");
-    await expect(page.locator(".audioHonestNote")).toContainText("not bundled");
+    await expect(page.locator(".audioSettingBox")).not.toContainText("Ambience");
 
     // Test chime preview & adjust volume + enable master mute
     await page.locator('[data-do="testSound"][data-id="bell"]').click();

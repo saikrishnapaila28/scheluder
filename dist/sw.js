@@ -1,4 +1,4 @@
-const CACHE = "daybloom-v24";
+const CACHE = "daybloom-v25";
 const shell = [
   "./",
   "./index.html",
@@ -7,6 +7,8 @@ const shell = [
   "./scene.js",
   "./store.js",
   "./sync.js",
+  "./config.js",
+  "./manual.js",
   "./audio.js",
   "./assets/pond-day.webp",
   "./assets/pond.webp",
@@ -59,12 +61,11 @@ function isStaticShellRequest(req) {
   if (req.headers.has("authorization") || req.headers.has("apikey")) return false;
   const u = new URL(req.url);
   if (u.origin !== self.location.origin) return false;
-  // Never cache Supabase API, auth callbacks, storage URLs, or runtime config overrides
+  // Never cache Supabase API, auth callbacks, or private storage URLs
   if (
     u.pathname.includes("/auth/") ||
     u.pathname.includes("/rest/") ||
-    u.pathname.includes("/storage/") ||
-    u.pathname.endsWith("/config.js")
+    u.pathname.includes("/storage/")
   ) {
     return false;
   }

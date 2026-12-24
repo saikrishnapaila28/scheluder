@@ -60,10 +60,15 @@
   border: 1px solid #e6d2ff99;
   font-weight: 600;
   text-decoration: none;
+  clip-path: inset(50%);
+  opacity: 0;
+  pointer-events: none;
   transform: translateY(-160%);
-  transition: transform 0.2s var(--ease);
 }
 .skip-link:focus-visible {
+  clip-path: none;
+  opacity: 1;
+  pointer-events: auto;
   transform: translateY(0);
 }
 :focus-visible {
@@ -1668,14 +1673,40 @@ dialog::backdrop {
   padding: 10px 16px;
   border-radius: 999px;
   z-index: 40;
-  transform: translate(-50%, 18px) scale(0.94);
+  left: auto;
+  right: 24px;
+  bottom: 22px;
+  transform: translateY(16px) scale(0.95);
   transition:
-    opacity 0.26s var(--ease-silky),
-    transform 0.36s var(--spring);
+    opacity 0.24s var(--ease-silky),
+    transform 0.34s var(--spring);
 }
 #toast.visible {
   pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+dialog #toast {
+  position: fixed;
+  top: max(14px, env(safe-area-inset-top));
+  bottom: auto;
+  left: 50%;
+  right: auto;
+  z-index: 80;
+  transform: translate(-50%, -14px) scale(0.95);
+}
+dialog #toast.visible {
   transform: translate(-50%, 0) scale(1);
+}
+@media (max-width: 600px) {
+  #toast {
+    left: 50%;
+    right: auto;
+    bottom: calc(88px + env(safe-area-inset-bottom));
+    transform: translate(-50%, 16px) scale(0.95);
+  }
+  #toast.visible {
+    transform: translate(-50%, 0) scale(1);
+  }
 }
 .toastMsg {
   font-size: 0.92rem;
@@ -8172,17 +8203,52 @@ button:active {
   background: rgba(250, 248, 255, 0.92);
 }
 
-/* Phase 1C + 1D: Audio Settings, Responsive Book Modals, Inline Validation & Zero-Shift 3D Shelf */
+/* Phase 1C + 1D + Polish: Clean Hairline Settings Sections, Responsive Modals & Manual */
+.settingsSec {
+  padding: 14px 0 4px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 10px;
+}
+.settingsSec:first-child {
+  padding-top: 2px;
+  border-top: 0;
+}
+.settingsSec h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.96rem;
+  font-weight: 600;
+  margin: 0;
+}
+.settingsSec h3 svg {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+.settingsSec strong,
+.syncMergeDialog strong,
+.manualBody strong {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 600;
+}
+.settingsSec p.muted {
+  margin: 0;
+  font-size: 0.86rem;
+}
 .audioSettingBox {
-  margin: 14px 0 6px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid var(--line);
+  margin: 0;
+  padding: 14px 0 4px;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--line);
 }
 .audioSettingBox h3 {
   margin: 0;
-  font-size: 0.98rem;
+  font-size: 0.96rem;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -8360,43 +8426,158 @@ button:active {
   }
 }
 
-/* Phase 3: Account, Sync & PWA Install UI */
+/* Phase 3 + Polish: Account, Sync, Manage Habits & Integrated Offline Manual */
 .accountSyncBox,
 .installPwaBox {
-  margin-top: 14px;
-  padding: 14px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.055);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  margin-top: 0;
+  padding: 14px 0 4px;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--line);
   display: grid;
   gap: 10px;
 }
-[data-mode="day"] .accountSyncBox,
-[data-mode="day"] .installPwaBox {
-  background: rgba(255, 255, 255, 0.56);
-  border-color: rgba(24, 34, 48, 0.13);
-}
-.accountSyncBox h3,
-.installPwaBox h3 {
-  display: inline-flex;
+.manageLabelCol {
+  display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 0.96rem;
-  font-weight: 600;
-  margin: 0;
+  gap: 8px;
+  min-width: 0;
 }
-.accountSyncBox h3 svg,
-.installPwaBox h3 svg {
-  width: 16px;
-  height: 16px;
+.manageLabelCol small {
+  font-size: 0.72rem;
+  opacity: 0.72;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+}
+[data-mode="day"] .manageLabelCol small {
+  background: rgba(24, 34, 48, 0.08);
+}
+.manageHabitsDialog .dialogFoot .actions {
+  justify-content: space-between;
+}
+.gardenTopBar {
+  justify-content: flex-end;
+}
+
+/* Integrated Offline Manual */
+.manualCard {
+  padding: clamp(14px, 1.8vw, 24px);
+}
+.manualList {
+  display: grid;
+  gap: 8px;
+}
+.manualTopic {
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.045);
+  transition: background 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+.manualTopic[open] {
+  background: rgba(255, 255, 255, 0.075);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+[data-mode="day"] .manualTopic {
+  background: rgba(255, 255, 255, 0.46);
+  border-color: rgba(24, 34, 48, 0.11);
+}
+[data-mode="day"] .manualTopic[open] {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: color-mix(in srgb, var(--accent) 44%, rgba(24, 34, 48, 0.14));
+}
+.manualSummary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px;
+  cursor: pointer;
+  user-select: none;
+}
+.manualSummary::-webkit-details-marker {
+  display: none;
+}
+.manualIcon {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  flex: none;
   color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
-.accountSyncBox strong,
-.installPwaBox strong,
-.syncMergeDialog strong {
-  font-family: inherit;
-  font-size: inherit;
+.manualIcon svg {
+  width: 17px;
+  height: 17px;
+}
+.manualTitleWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.manualTitle {
+  font-size: 0.98rem;
   font-weight: 600;
+  color: var(--ink);
+}
+.manualSub {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.manualChev {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  transition: transform 0.22s var(--ease);
+}
+.manualChev svg {
+  width: 17px;
+  height: 17px;
+}
+.manualTopic[open] .manualChev {
+  transform: rotate(180deg);
+}
+.manualBody {
+  padding: 0 16px 15px 62px;
+  max-width: 72ch;
+  font-size: 0.91rem;
+  line-height: 1.56;
+  color: var(--ink);
+}
+.manualBody p {
+  margin: 0 0 8px;
+}
+.manualBody ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+}
+.manualBody kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  font-size: 0.78rem;
+  font-family: inherit;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.09);
+}
+[data-mode="day"] .manualBody kbd {
+  background: rgba(24, 34, 48, 0.07);
+}
+@media (max-width: 600px) {
+  .manualSummary {
+    padding: 12px 13px;
+    gap: 10px;
+  }
+  .manualBody {
+    padding: 0 13px 13px;
+  }
 }
 .syncPill {
   font-size: 0.74rem;
