@@ -2,6 +2,11 @@ node_modules/
 .agent/
 .agents/
 .vercel/
+.wrangler/
+.dev.vars
+.env
+.env.*
+!.dev.vars.example
 .DS_Store
 Thumbs.db
 test-results/

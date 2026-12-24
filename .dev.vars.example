@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local Cloudflare Pages Functions testing (NEVER commit .dev.vars)
+# Generate SESSION_SECRET with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=GOCSPX-your-server-only-client-secret
+SESSION_SECRET=replace-with-64-hex-char-random-secret

@@ -34,9 +34,16 @@ function parseMultipartRelated(buf, contentType) {
   return parts;
 }
 
-export function createMockGdriveServer() {
-  const tokens = new Map(); // token -> { email, permissionId, expiresAt }
+export function createMockGdriveServer({
+  expectedClientId = "test-public-client.apps.googleusercontent.com",
+  expectedClientSecret = "test-server-secret-only",
+} = {}) {
+  const tokens = new Map(); // access_token -> { email, permissionId, expiresAt }
+  const authCodes = new Map(); // code -> { email, codeChallenge, redirectUri }
+  const refreshTokens = new Map(); // refresh_token -> { email, revoked: false }
   const users = new Map(); // email -> { permissionId, files: Map<id, { id, name, mimeType, bytes, modifiedTime }>, events: [], quotaExceeded: false, rateLimitLeft: 0 }
+  let nextAuthEmail = "proxyuser@gmail.com";
+  let rotateRefreshOnNext = false;
 
   function ensureUser(email) {
     const clean = String(email || "user@gmail.com").trim().toLowerCase();
@@ -88,6 +95,107 @@ export function createMockGdriveServer() {
     };
 
     try {
+      // Mock Google OAuth2 Authorization Endpoint (Option B PKCE S256)
+      if (url.pathname === "/oauth/authorize" && req.method === "GET") {
+        const scope = url.searchParams.get("scope");
+        const redirectUri = url.searchParams.get("redirect_uri") || "";
+        const state = url.searchParams.get("state") || "";
+        const codeChallenge = url.searchParams.get("code_challenge") || "";
+        const method = url.searchParams.get("code_challenge_method") || "";
+        const accessType = url.searchParams.get("access_type") || "";
+        if (scope !== EXPECTED_SCOPE || method !== "S256" || !codeChallenge || accessType !== "offline") {
+          res.writeHead(400, { "Content-Type": "text/plain" });
+          return res.end("Invalid OAuth authorize parameters");
+        }
+        const code = "gauth_" + crypto.randomBytes(12).toString("hex");
+        authCodes.set(code, { email: nextAuthEmail, codeChallenge, redirectUri });
+        const dest = new URL(redirectUri);
+        dest.searchParams.set("code", code);
+        dest.searchParams.set("state", state);
+        res.writeHead(302, { Location: dest.toString() });
+        return res.end();
+      }
+
+      // Mock Google OAuth2 Token Endpoint (authorization_code + refresh_token)
+      if (url.pathname === "/oauth/token" && req.method === "POST") {
+        const raw = await readBody(req);
+        const params = new URLSearchParams(raw.toString("utf8"));
+        const grantType = params.get("grant_type");
+        const cid = params.get("client_id");
+        const csec = params.get("client_secret");
+        if (cid !== expectedClientId || csec !== expectedClientSecret) {
+          return sendJson(401, { error: "invalid_client" });
+        }
+
+        if (grantType === "authorization_code") {
+          const code = params.get("code") || "";
+          const verifier = params.get("code_verifier") || "";
+          const entry = authCodes.get(code);
+          authCodes.delete(code);
+          if (!entry) return sendJson(400, { error: "invalid_grant" });
+          const computed = crypto
+            .createHash("sha256")
+            .update(verifier)
+            .digest("base64")
+            .replace(/\+/g, "-")
+            .replace(/\//g, "_")
+            .replace(/=+$/, "");
+          if (computed !== entry.codeChallenge) {
+            return sendJson(400, { error: "invalid_grant", error_description: "PKCE mismatch" });
+          }
+          const u = ensureUser(entry.email);
+          const at = "gdrv_" + crypto.randomBytes(16).toString("hex");
+          const rt = "grt_" + crypto.randomBytes(18).toString("hex");
+          tokens.set(at, { email: u.email, permissionId: u.permissionId, expiresAt: Date.now() + 3600 * 1000 });
+          refreshTokens.set(rt, { email: u.email, revoked: false });
+          return sendJson(200, {
+            access_token: at,
+            refresh_token: rt,
+            expires_in: 3600,
+            token_type: "Bearer",
+            scope: EXPECTED_SCOPE,
+          });
+        }
+
+        if (grantType === "refresh_token") {
+          const rt = params.get("refresh_token") || "";
+          const info = refreshTokens.get(rt);
+          if (!info || info.revoked) {
+            return sendJson(400, { error: "invalid_grant" });
+          }
+          const u = ensureUser(info.email);
+          const at = "gdrv_" + crypto.randomBytes(16).toString("hex");
+          tokens.set(at, { email: u.email, permissionId: u.permissionId, expiresAt: Date.now() + 3600 * 1000 });
+          const resp = {
+            access_token: at,
+            expires_in: 3600,
+            token_type: "Bearer",
+            scope: EXPECTED_SCOPE,
+          };
+          if (rotateRefreshOnNext) {
+            rotateRefreshOnNext = false;
+            info.revoked = true;
+            const nextRt = "grt_" + crypto.randomBytes(18).toString("hex");
+            refreshTokens.set(nextRt, { email: u.email, revoked: false });
+            resp.refresh_token = nextRt;
+          }
+          return sendJson(200, resp);
+        }
+
+        return sendJson(400, { error: "unsupported_grant_type" });
+      }
+
+      // Mock Google OAuth2 Token Revocation Endpoint
+      if (url.pathname === "/oauth/revoke" && req.method === "POST") {
+        const raw = await readBody(req);
+        const params = new URLSearchParams(raw.toString("utf8"));
+        const tok = params.get("token") || "";
+        if (refreshTokens.has(tok)) refreshTokens.get(tok).revoked = true;
+        tokens.delete(tok);
+        res.writeHead(200);
+        return res.end();
+      }
+
       // Mock public browser OAuth token endpoint (asserts minimal scope & zero client_secret)
       if (url.pathname === "/token" && req.method === "POST") {
         const raw = await readBody(req);
@@ -240,6 +348,29 @@ export function createMockGdriveServer() {
     },
     setRateLimitCount: (email, n) => {
       ensureUser(email).rateLimitLeft = Number(n) || 0;
+    },
+    setNextAuthEmail: (email) => {
+      nextAuthEmail = String(email || "proxyuser@gmail.com").trim().toLowerCase();
+    },
+    setRotateRefreshOnNext: (flag = true) => {
+      rotateRefreshOnNext = Boolean(flag);
+    },
+    revokeUserRefreshTokens: (email) => {
+      const clean = String(email).trim().toLowerCase();
+      for (const info of refreshTokens.values()) {
+        if (info.email === clean) info.revoked = true;
+      }
+      for (const [tok, info] of tokens.entries()) {
+        if (info.email === clean) tokens.delete(tok);
+      }
+    },
+    getActiveRefreshCount: (email) => {
+      const clean = String(email).trim().toLowerCase();
+      let n = 0;
+      for (const info of refreshTokens.values()) {
+        if (info.email === clean && !info.revoked) n++;
+      }
+      return n;
     },
   };
 }

@@ -1,12 +1,15 @@
-// Optional public runtime configuration for Daybloom cloud sync.
-// Choose ONE authoritative provider ("supabase" or "gdrive"), or leave empty for local-only mode.
-// NEVER put a Supabase service_role key or a Google OAuth client_secret in this file.
+// Runtime sync configuration for Daybloom.
+// Primary architecture (Option B): User-owned Google Drive appDataFolder via
+// Cloudflare Pages Function OAuth refresh proxy (/api/auth/google).
+// Secrets (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SESSION_SECRET) live strictly
+// in Cloudflare Pages Function environment variables — NEVER in this file.
 export default {
-  syncProvider: "auto", // "auto" | "supabase" | "gdrive"
-  // Option A: Supabase Free Plan (public URL + publishable/anon key)
+  syncProvider: "gdrive", // Authoritative primary: "gdrive" | Inactive fallback: "supabase"
+  googleAuthProxy: "/api/auth/google",
+  // Optional direct browser GIS client ID (only if running without Pages Functions)
+  googleClientId: "",
+  // Inactive fallback: Supabase Free Plan (remains disabled unless explicitly configured)
   supabaseUrl: "",
   supabaseAnonKey: "",
   enableGoogleOAuth: true,
-  // Option B: User-Owned Google Drive appDataFolder (public OAuth Web Client ID only — NO client_secret)
-  googleClientId: "",
 };

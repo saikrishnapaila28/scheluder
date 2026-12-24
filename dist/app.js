@@ -474,6 +474,7 @@ function getActiveSyncEngine() {
   const pref = (typeof window !== "undefined" && window.__DAYBLOOM_CONFIG__?.syncProvider) || "auto";
   if (pref === "gdrive" && gCfg) return gdriveSync;
   if (pref === "supabase" && sCfg) return sync;
+  if (gCfg?.authMode === "proxy") return gdriveSync;
   if (gCfg && !sCfg) return gdriveSync;
   if (sCfg) return sync;
   return gCfg ? gdriveSync : sync;

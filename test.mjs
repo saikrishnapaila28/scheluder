@@ -24,6 +24,14 @@ import {
   applyRemoteChangeToState,
 } from "./dist/model.js";
 import { gzipJson, gunzipJson } from "./dist/sync-gdrive.js";
+import {
+  sealPayload,
+  unsealPayload,
+  handleStart,
+  handleCallback,
+  handleRefresh,
+  DRIVE_SCOPE,
+} from "./functions/_lib/oauth.js";
 const day = "2026-12-23";
 assert.deepEqual(interpret("dentist Friday 3pm", day), {
   kind: "task",
@@ -266,4 +274,43 @@ assert.equal(compressed.bytes[1], 0x8b);
 const decompressed = await gunzipJson(compressed.bytes.buffer, true);
 assert.deepEqual(decompressed, gzSample);
 
-console.log("All schema, tracker, timer, sync & model checks passed.");
+// Option B Cloudflare Pages Function OAuth security checks
+const testSecret = "super-secret-session-key-32-chars-minimum";
+const sealed = await sealPayload({ refreshToken: "rt_123", userId: "u1", email: "a@gmail.com" }, testSecret);
+assert.equal(sealed.includes("rt_123"), false);
+assert.deepEqual(await unsealPayload(sealed, testSecret), { refreshToken: "rt_123", userId: "u1", email: "a@gmail.com" });
+assert.equal(await unsealPayload(sealed, "wrong-secret-key-at-least-16-chars"), null);
+assert.equal(await unsealPayload(sealed.slice(0, -2) + "xx", testSecret), null);
+
+const mockEnv = {
+  GOOGLE_CLIENT_ID: "cid.apps.googleusercontent.com",
+  GOOGLE_CLIENT_SECRET: "server_only_secret_never_in_client",
+  SESSION_SECRET: testSecret,
+};
+const startRes = await handleStart(new Request("https://daybloom.pages.dev/api/auth/google/start"), mockEnv);
+assert.equal(startRes.status, 302);
+const loc = new URL(startRes.headers.get("location"));
+assert.equal(loc.searchParams.get("scope"), DRIVE_SCOPE);
+assert.equal(loc.searchParams.get("access_type"), "offline");
+assert.equal(loc.searchParams.get("code_challenge_method"), "S256");
+assert.equal(Boolean(loc.searchParams.get("code_challenge")), true);
+assert.equal(startRes.headers.get("set-cookie").includes("HttpOnly"), true);
+assert.equal(startRes.headers.get("set-cookie").includes("Secure"), true);
+
+const csrfCbRes = await handleCallback(
+  new Request("https://daybloom.pages.dev/api/auth/google/callback?code=abc&state=forged"),
+  mockEnv,
+);
+assert.equal(csrfCbRes.status, 302);
+assert.equal(new URL(csrfCbRes.headers.get("location")).searchParams.get("reason"), "invalid_state");
+
+const xOriginRes = await handleRefresh(
+  new Request("https://daybloom.pages.dev/api/auth/google/refresh", {
+    method: "POST",
+    headers: { Origin: "https://evil.example" },
+  }),
+  mockEnv,
+);
+assert.equal(xOriginRes.status, 403);
+
+console.log("All schema, tracker, timer, sync, OAuth proxy & model checks passed.");

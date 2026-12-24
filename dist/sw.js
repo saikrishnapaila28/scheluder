@@ -1,4 +1,4 @@
-const CACHE = "daybloom-v26";
+const CACHE = "daybloom-v27";
 const shell = [
   "./",
   "./index.html",
@@ -62,8 +62,9 @@ function isStaticShellRequest(req) {
   if (req.headers.has("authorization") || req.headers.has("apikey")) return false;
   const u = new URL(req.url);
   if (u.origin !== self.location.origin) return false;
-  // Never cache Supabase API, auth callbacks, or private storage URLs
+  // Never cache proxy auth API, Supabase API, auth callbacks, or private storage URLs
   if (
+    u.pathname.startsWith("/api/") ||
     u.pathname.includes("/auth/") ||
     u.pathname.includes("/rest/") ||
     u.pathname.includes("/storage/")
