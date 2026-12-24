@@ -1534,6 +1534,41 @@ dialog {
   background: linear-gradient(145deg, #3c3050f2, #1f1932f5);
   border-color: #ffffff34;
   box-shadow: 0 18px 70px #06031280;
+  padding: 0;
+  overflow: hidden;
+  max-width: calc(100vw - 24px);
+}
+dialog:has(.editBookDialog) {
+  width: min(680px, 94vw);
+}
+.dialogForm {
+  display: flex;
+  flex-direction: column;
+  max-height: 90dvh;
+  overflow: hidden;
+}
+.dialogHead {
+  flex: none;
+  padding: 18px 22px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.dialogHead h2 {
+  margin: 0;
+}
+.dialogBody {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 22px 18px;
+}
+.dialogFoot {
+  flex: none;
+  padding: 12px 22px max(16px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, #231c36 92%, transparent);
+}
+.dialogFoot .actions {
+  margin-top: 0;
 }
 dialog[open] {
   animation: modalEnter 0.28s var(--ease-silky) both;
@@ -1779,22 +1814,22 @@ dialog::backdrop {
 
 /* Opening Book Cover in Reading Progress Modal (3D textured + randomized color + turning page) */
 .flipbookStage {
-  display: flex;
-  justify-content: center;
-  padding: 20px 0 8px;
-  perspective: 1050px;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 152px;
+  padding: 14px 0;
+  overflow: hidden;
+  perspective: 950px;
 }
 .bookNoteArea {
-  min-height: 58px;
+  min-height: 54px;
 }
 dialog:has(.flipbookStage) label {
-  margin-top: 11px;
+  margin-top: 10px;
 }
 dialog:has(.flipbookStage) .ratingField {
-  margin-top: 11px;
-}
-dialog:has(.flipbookStage) .actions {
-  margin-top: 14px;
+  margin-top: 10px;
 }
 .flipbook {
   --b1: #33508a;
@@ -1805,9 +1840,9 @@ dialog:has(.flipbookStage) .actions {
   position: relative;
   display: grid;
   place-items: center;
-  width: 152px;
-  height: 114px;
-  transform: translateX(34%) rotateX(6deg);
+  width: 118px;
+  height: 98px;
+  transform: translateX(34%) rotateX(5deg);
   transform-style: preserve-3d;
   background: linear-gradient(
     90deg,
@@ -1822,7 +1857,14 @@ dialog:has(.flipbookStage) .actions {
     inset 7px 0 12px #7c68443d,
     3px 4px 0 #ded3ba,
     6px 7px 0 #c6b899,
-    10px 16px 28px #05021066;
+    10px 14px 24px #05021066;
+}
+.cover {
+  position: absolute;
+  inset: -2px -2px -2px 0;
+  transform-origin: left center;
+  transform-style: preserve-3d;
+  animation: flip 0.44s var(--ease) forwards;
 }
 .bookPages {
   display: flex;
@@ -2079,21 +2121,21 @@ progress {
   display: flex;
   flex-direction: column;
   align-items: center;
-  margin-top: 8px;
+  margin-top: 2px;
 }
 .emblemPreviewWrap .habitEmblem {
-  width: 88px;
-  height: 88px;
-  margin: 8px auto 6px;
+  width: 72px;
+  height: 72px;
+  margin: 4px auto 4px;
 }
 .emblemTag {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 550;
   color: var(--dim);
 }
 .iconPickerLabel {
-  margin-top: 16px;
-  font-size: 0.9rem;
+  margin-top: 14px;
+  font-size: 0.88rem;
   font-weight: 550;
 }
 .iconPicker {
@@ -2103,12 +2145,20 @@ progress {
   margin-top: 8px;
 }
 .iconOpt {
+  position: relative;
+  display: block;
   margin: 0;
   cursor: pointer;
 }
 .iconOpt input {
   position: absolute;
   opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
   pointer-events: none;
 }
 .iconOpt span {
@@ -2181,55 +2231,55 @@ progress {
 }
 .bookSlot {
   position: relative;
-  flex: none;
+  flex: 0 0 auto;
+  width: var(--slotW, 52px);
   z-index: 1;
-  transition: margin-right 0.42s var(--ease), z-index 0s 0.1s;
-}
-.bookSlot:hover,
-.bookSlot:focus-within {
-  z-index: 20;
-  margin-right: 106px;
-  transition: margin-right 0.42s var(--ease), z-index 0s;
 }
 .bookBtn3d {
   display: block;
   padding: 0;
   background: none;
   border-radius: 6px;
-  perspective: 950px;
+  perspective: 900px;
 }
 .book3d {
   --thick: 48px;
-  --tall: 186px;
-  --depth: 138px;
+  --tall: 178px;
+  --depth: 124px;
   position: relative;
   display: block;
   width: var(--thick);
   height: var(--tall);
   transform-style: preserve-3d;
-  transform: rotateY(-14deg) translateZ(0);
-  transform-origin: left bottom;
-  transition: transform 0.5s var(--ease);
+  transform: rotateY(-12deg) translateZ(0);
+  transform-origin: center bottom;
+  transition: transform 0.36s var(--ease);
 }
-.bookBtn3d:hover .book3d,
-.bookBtn3d:focus-visible .book3d {
-  transform: translateY(-10px) translateZ(34px) rotateY(-64deg) rotateX(3deg);
+@media (hover: hover) and (pointer: fine) {
+  .bookSlot:hover,
+  .bookSlot:focus-within {
+    z-index: 20;
+  }
+  .bookBtn3d:hover .book3d,
+  .bookBtn3d:focus-visible .book3d {
+    transform: translateY(-10px) translateZ(18px) rotateY(-28deg) rotateX(2deg);
+  }
+  .bookSlot:hover:after {
+    transform: translateX(8px) scaleX(1.22);
+    opacity: 0.72;
+  }
 }
 .bookSlot:after {
   content: "";
   position: absolute;
   left: 4px;
-  right: -8px;
+  right: 0;
   bottom: -2px;
   height: 10px;
   border-radius: 50%;
   background: radial-gradient(ellipse, #05021066, transparent 72%);
   pointer-events: none;
-  transition: opacity 0.4s var(--ease), transform 0.4s var(--ease);
-}
-.bookSlot:hover:after {
-  transform: translateX(36px) scaleX(1.8);
-  opacity: 0.78;
+  transition: opacity 0.34s var(--ease), transform 0.34s var(--ease);
 }
 .bookSpine,
 .bookCover3d,
@@ -2237,6 +2287,8 @@ progress {
 .bookPagesSide {
   position: absolute;
   display: block;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 /* Textured 3D Spine */
 .bookSpine {
@@ -6874,6 +6926,8 @@ html.customCursor[data-scene="meadow"][data-mode="day"] :is(button, a, label, [r
 }
 .prioOpt,
 .starOpt {
+  position: relative;
+  display: block;
   margin: 0;
   cursor: pointer;
 }
@@ -6881,6 +6935,12 @@ html.customCursor[data-scene="meadow"][data-mode="day"] :is(button, a, label, [r
 .starOpt input {
   position: absolute;
   opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
   pointer-events: none;
 }
 .prioOpt span,
@@ -7600,52 +7660,158 @@ button:active {
 .colorPicker {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-top: 8px;
+}
+.colorOpt {
+  position: relative;
+  display: inline-flex;
+  margin: 0;
+  cursor: pointer;
 }
 .colorOpt input {
   position: absolute;
   opacity: 0;
   width: 1px;
   height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 .colorSwatch {
   display: inline-grid;
   place-items: center;
-  min-width: 30px;
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 999px;
-  background: var(--sw, rgba(255, 255, 255, 0.14));
-  border: 2px solid rgba(255, 255, 255, 0.22);
-  font-size: 0.74rem;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.58), transparent 54%), var(--sw);
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--sw) 28%, transparent);
+  font-size: 0.76rem;
   font-weight: 600;
   cursor: pointer;
-  transition: transform 0.16s var(--ease), box-shadow 0.16s var(--ease);
+  transition: transform 0.16s var(--ease), box-shadow 0.16s var(--ease), border-color 0.16s var(--ease);
+}
+.colorSwatch.isAuto {
+  width: auto;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: none;
 }
 .colorOpt input:checked + .colorSwatch {
-  border-color: #fff;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent);
-  transform: scale(1.08);
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22), 0 0 14px color-mix(in srgb, var(--sw, var(--accent)) 62%, transparent);
+  transform: scale(1.1);
+}
+.colorOpt input:checked + .colorSwatch.isAuto {
+  background: color-mix(in srgb, var(--accent) 26%, rgba(255, 255, 255, 0.12));
+  transform: none;
 }
 .colorOpt input:focus-visible + .colorSwatch {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.checkRow {
+.toggleCard {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 12px;
   margin-top: 14px;
-  font-size: 0.9rem;
+  padding: 11px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
   cursor: pointer;
+  transition: background 0.18s var(--ease), border-color 0.18s var(--ease);
 }
-.checkRow input {
+.toggleCard:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+.toggleCard.compact {
+  margin-top: 8px;
+  padding: 8px 12px;
+  flex: 1;
+}
+.toggleCard input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.toggleCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.toggleCopy strong {
+  font-size: 0.9rem;
+  font-weight: 550;
+}
+.toggleCopy small {
+  font-size: 0.76rem;
+  opacity: 0.74;
+  line-height: 1.3;
+}
+.switchPill {
+  position: relative;
+  flex: none;
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  transition: background 0.22s var(--ease), border-color 0.22s var(--ease);
+}
+.switchPill i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
   width: 18px;
   height: 18px;
-  margin: 0;
-  flex: none;
-  accent-color: var(--accent);
+  border-radius: 50%;
+  background: #f6f2ff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transition: transform 0.22s var(--spring), background 0.22s var(--ease);
+}
+.toggleCard input:checked ~ .switchPill {
+  background: color-mix(in srgb, var(--accent) 55%, rgba(255, 255, 255, 0.16));
+  border-color: color-mix(in srgb, var(--accent) 78%, #ffffff55);
+}
+.toggleCard input:checked ~ .switchPill i {
+  transform: translateX(18px);
+  background: #ffffff;
+}
+.toggleCard input:focus-visible ~ .switchPill {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+[data-mode="day"] .toggleCard {
+  background: rgba(255, 255, 255, 0.45);
+}
+[data-mode="day"] .switchPill {
+  background: rgba(40, 48, 64, 0.18);
+  border-color: rgba(40, 48, 64, 0.22);
+}
+[data-mode="day"] .colorSwatch.isAuto {
+  background: rgba(255, 255, 255, 0.55);
+  border-color: rgba(28, 36, 52, 0.2);
+}
+.audioChanRow .toggleCard.compact {
+  margin-top: 8px;
 }
 .manageNote {
   font-size: 0.86rem;
@@ -7815,6 +7981,198 @@ button:active {
 }
 [data-mode="day"] .manageRow,
 [data-mode="day"] .waterGoalBox,
-[data-mode="day"] .hiddenHabitRow {
+[data-mode="day"] .hiddenHabitRow,
+[data-mode="day"] .audioSettingBox {
   background: rgba(255, 255, 255, 0.45);
+}
+[data-mode="day"] .dialogFoot {
+  background: rgba(250, 248, 255, 0.92);
+}
+
+/* Phase 1C + 1D: Audio Settings, Responsive Book Modals, Inline Validation & Zero-Shift 3D Shelf */
+.audioSettingBox {
+  margin: 14px 0 6px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+}
+.audioSettingBox h3 {
+  margin: 0;
+  font-size: 0.98rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.audioVolBadge {
+  font-size: 0.8rem;
+  font-weight: 600;
+  opacity: 0.8;
+}
+.audioChanRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.audioChanRow .checkRow {
+  margin-top: 10px;
+}
+.audioChanRow .soft {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 0.8rem;
+  flex: none;
+}
+.audioVolLabel {
+  margin-top: 10px;
+  font-size: 0.86rem;
+}
+.audioVolLabel input[type="range"] {
+  padding: 4px 0;
+  background: transparent;
+  border: 0;
+}
+.audioHonestNote {
+  display: block;
+  margin-top: 8px;
+  font-size: 0.76rem;
+  opacity: 0.74;
+  line-height: 1.4;
+}
+.formError {
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  font-size: 0.86rem;
+  font-weight: 550;
+  color: #fff2f4;
+  background: rgba(215, 62, 86, 0.28);
+  border: 1px solid rgba(255, 130, 148, 0.52);
+}
+[data-mode="day"] .formError {
+  color: #7c1424;
+  background: rgba(220, 62, 86, 0.14);
+}
+.bookPaletteField {
+  margin-top: 14px;
+}
+.bookSwatchRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.bookSwatchOpt {
+  position: relative;
+  display: inline-flex;
+  margin: 0;
+  cursor: pointer;
+}
+.bookSwatchOpt input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.bookSwatch {
+  display: block;
+  width: 28px;
+  height: 36px;
+  border-radius: 3px 6px 6px 3px;
+  border: 1.5px solid;
+  cursor: pointer;
+  box-shadow: inset 4px 0 6px #00000044, 0 2px 6px #00000028;
+  transition: transform 0.18s var(--ease), box-shadow 0.18s var(--ease);
+}
+.bookSwatchOpt input:checked + .bookSwatch {
+  transform: translateY(-3px) scale(1.08);
+  box-shadow: 0 0 0 2px #fff, 0 6px 14px #00000044;
+}
+.bookSwatchOpt input:focus-visible + .bookSwatch {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.bookEditorWide {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+.bookStageCol {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.bookCurrentBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--accent);
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.bookCurrentBadge svg,
+.bookActiveToggle svg {
+  width: 14px;
+  height: 14px;
+}
+.bookCardWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+.bookActiveBadge {
+  align-self: flex-start;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--accent);
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.bookPinBtn {
+  align-self: flex-start;
+  font-size: 0.78rem;
+  min-height: 28px;
+  padding: 2px 8px;
+}
+@media (min-width: 720px) {
+  .bookEditorWide {
+    grid-template-columns: 230px minmax(0, 1fr);
+    gap: 22px;
+    align-items: start;
+  }
+  .bookStageCol {
+    position: sticky;
+    top: 4px;
+  }
+}
+@media (max-width: 600px) {
+  dialog {
+    margin: auto auto 0;
+    width: 100vw;
+    max-width: 100vw;
+    max-height: 92dvh;
+    border-radius: 22px 22px 0 0;
+    border-bottom: 0;
+  }
+  .dialogHead {
+    padding: 16px 18px 10px;
+  }
+  .dialogBody {
+    padding: 12px 18px 16px;
+  }
+  .dialogFoot {
+    padding: 12px 18px max(18px, env(safe-area-inset-bottom));
+  }
 }

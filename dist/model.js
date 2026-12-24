@@ -879,6 +879,9 @@ export function hydrateState(raw, fallbackDay = key(new Date())) {
       Number.isFinite(Number(raw.budget)) && Number(raw.budget) >= 0
         ? Number(raw.budget)
         : 0,
+    ...(typeof raw.activeBookId === "string" && raw.activeBookId.trim()
+      ? { activeBookId: raw.activeBookId.trim().slice(0, 80) }
+      : {}),
     trackerConfig: normalizeTrackerConfig(raw.trackerConfig),
     timerPrefs: normalizeTimerPrefs(raw.timerPrefs),
     audioPrefs: normalizeAudioPrefs(raw.audioPrefs),
@@ -914,6 +917,7 @@ export function seed(day) {
     snap15: true,
     visionMode: "goals",
     breathQuote: "",
+    activeBookId: "",
     forecast: defaultForecast(),
     budget: 0,
     trackerConfig: defaultTrackerConfig(),

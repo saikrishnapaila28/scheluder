@@ -1,4 +1,4 @@
-const CACHE = "daybloom-v21",
+const CACHE = "daybloom-v22",
   shell = [
     "./",
     "./index.html",
@@ -6,6 +6,7 @@ const CACHE = "daybloom-v21",
     "./glass.css",
     "./scene.js",
     "./store.js",
+    "./audio.js",
     "./assets/pond-day.webp",
     "./assets/pond.webp",
     "./assets/meadow-day.webp",

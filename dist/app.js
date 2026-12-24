@@ -11,6 +11,7 @@ import {
 } from "./scene.js";
 import { draw } from "./assets/vendor.js";
 import { createStore } from "./store.js";
+import { createAudioManager } from "./audio.js";
 import {
   SCHEMA_VERSION,
   BUILTIN_TRACKERS,
@@ -32,6 +33,7 @@ import {
   resolveTrackerLayout,
   normalizeTrackerConfig,
   normalizeTimerPrefs,
+  normalizeAudioPrefs,
 } from "./model.js";
 
 const $ = (s, root = document) => root.querySelector(s),
@@ -129,41 +131,16 @@ function activePomoSnapshot(now = Date.now()) {
   };
 }
 
-const pomo = { sound: true };
+function getAudioPrefs() {
+  return normalizeAudioPrefs(state?.audioPrefs);
+}
 
-function playSoftSound(kind = "bell") {
-  if (!pomo.sound && kind === "bell") return;
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    if (kind === "cat") {
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(420, now);
-      osc.frequency.exponentialRampToValueAtTime(660, now + 0.11);
-      osc.frequency.exponentialRampToValueAtTime(520, now + 0.2);
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(0.045, now + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
-      osc.start(now);
-      osc.stop(now + 0.25);
-    } else {
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(528, now);
-      osc.frequency.exponentialRampToValueAtTime(524, now + 1.3);
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(0.09, now + 0.04);
-      gain.gain.exponentialRampToValueAtTime(0.0008, now + 1.45);
-      osc.start(now);
-      osc.stop(now + 1.5);
-    }
-    setTimeout(() => ctx.close().catch(() => {}), 1800);
-  } catch {}
+const audioMgr = createAudioManager({
+  getPrefs: () => getAudioPrefs(),
+});
+
+function playSoftSound(kind = "bell", opts = {}) {
+  return audioMgr.playCue(kind, opts);
 }
 
 function formatClock(sec) {
@@ -568,9 +545,12 @@ toastEl.addEventListener("focusout", () => {
   if (toastEl.classList.contains("visible")) scheduleToastHide(1800);
 });
 
-function open(title, html, submitFn) {
+function open(title, html, submitFn, opts = {}) {
   document.body.append($("#toast"));
-  modal.innerHTML = `<form><div class="row"><h2 id="modalTitle">${title}</h2>${ic("close", "Close", "x")}</div>${html}</form>`;
+  const cls = opts.className ? ` ${opts.className}` : "";
+  const noval = opts.novalidate ? " novalidate" : "";
+  const footer = opts.footer ? `<div class="dialogFoot">${opts.footer}</div>` : "";
+  modal.innerHTML = `<form class="dialogForm${cls}"${noval}><div class="row dialogHead"><h2 id="modalTitle">${title}</h2>${ic("close", "Close", "x")}</div><div class="dialogBody">${html}</div>${footer}</form>`;
   if (!modal.open) modal.showModal();
   syncCursorHost();
   $("dialog form").onsubmit = (e) => {
@@ -1634,6 +1614,8 @@ function moodTagsHtml(tags = []) {
 function pomodoroCard(list, d) {
   const snap = activePomoSnapshot();
   const prefs = getTimerPrefs();
+  const ap = getAudioPrefs();
+  const soundOn = !ap.masterMute && ap.chimeEnabled && ap.volume > 0;
   const pct = snap.total > 0 ? ((snap.total - snap.seconds) / snap.total) * 100 : 0;
   const openTasks = list.filter((t) => !t.done);
   const sessions = d.pomodoros || 0;
@@ -1647,7 +1629,7 @@ function pomodoroCard(list, d) {
       <div><h2>${icon("timer")}Focus</h2><p>${sessions || (snap.active && snap.startedDay !== day) ? crossDayNote : "Pomodoro focus timer"}</p></div>
       <div class="inline">
         ${ic("pomoSettings", "Focus timer settings", "sliders-horizontal", "circle tinted")}
-        ${ic("pomoSound", pomo.sound ? "Mute chime" : "Enable chime", "music-2", "circle tinted " + (pomo.sound ? "" : "isMuted"))}
+        ${ic("pomoSound", soundOn ? "Mute focus chime" : "Enable focus chime", soundOn ? "volume-2" : "volume-x", "circle tinted " + (soundOn ? "" : "isMuted"), "", `aria-pressed="${!soundOn}"`)}
       </div>
     </div>
     <div class="pomoModes" role="tablist" aria-label="Timer mode">
@@ -1733,6 +1715,14 @@ function dailyFocusStrip(items, list, current) {
   </section>`;
 }
 
+function getCurrentRead() {
+  return (
+    state.books.find((b) => b.id === state.activeBookId && b.page < b.total) ||
+    state.books.find((b) => b.page < b.total) ||
+    null
+  );
+}
+
 function dashboard(items) {
   const list = tasks(day),
     shownList =
@@ -1742,7 +1732,8 @@ function dashboard(items) {
     done = list.filter((t) => t.done).length,
     d = getDay(),
     wGoal = waterGoalForDay(day, d, state),
-    current = state.books.find((b) => b.page < b.total);
+    current = getCurrentRead(),
+    unfinishedCount = state.books.filter((b) => b.page < b.total).length;
   const n = items.filter((a) => a.on).length;
   const isMeadow = sceneKind() === "meadow";
   const waterHidden = (state.trackerConfig?.hidden || []).some((x) => x === "water" || x === "builtin:water");
@@ -1775,7 +1766,7 @@ function dashboard(items) {
    );
  }).join("")}</div></section>
  <section class="card moods">${heading("smile", "Mood tracker", "", "journal")}${faces(d.mood)}${moodTagsHtml(d.tags)}${btn("note", "Write a journal entry", icon("pen-line") + esc(d.note || "Write a little note…"), "noteline")}</section>
- <section class="card reading">${heading("book-open", "Bookshelf", ic("book", "Add a book", "plus", "circle tinted"), "shelf")}${current ? bookRow(current) : btn("book", "Add a book", "Add your current read", "soft")}</section>
+ <section class="card reading">${heading("book-open", "Bookshelf", `<div class="inline">${unfinishedCount > 1 ? btn("shelf", "Switch active read", "Switch", "textbutton") : ""}${ic("addBook", "Add a book", "plus", "circle tinted")}</div>`, "shelf")}${current ? bookRow(current) : btn("addBook", "Add a book", icon("plus") + "Add your current read", "soft")}</section>
  <section class="card">${heading("wallet", "Money", ic("expense", "Log expense", "plus", "circle tinted"), "money")}${balance()}</section>
  <section class="card breathingCard">${heading("wind", "Breathing")}<p>${d.breath ? d.breath + " mindful minutes" : "Take a minute for yourself."}</p>${state.breathQuote?.trim() ? `<blockquote class="cardQuote">“${esc(state.breathQuote.trim())}”</blockquote>` : ""}${btn("breathe", "Breathe for a minute", icon("play") + "Start a minute", "soft")}</section>
  </div>`;
@@ -2527,18 +2518,22 @@ function bookStatus(b) {
   return "queued";
 }
 
-function bookRow(b) {
+function bookRow(b, showActiveToggle = false) {
   const pct = b.total ? Math.round((b.page / b.total) * 100) : 0;
+  const activeCur = getCurrentRead();
+  const isCurrent = activeCur?.id === b.id;
   const stars = b.rating
     ? `<span class="bookStars" aria-label="${b.rating} out of 5 stars">${"★".repeat(b.rating)}</span>`
     : "";
-  return btn(
+  const rowBtn = btn(
     "book",
     "Update " + b.title,
     `<div class="bookCardRow"><span class="miniBook3d" style="${bookStyleVars(b)}" aria-hidden="true"><i></i></span><div class="bookCardMeta"><div class="bookCardHead"><b>${esc(b.title)}</b><span class="bookCardPct">${pct}%</span></div>${b.author || stars ? `<div class="bookSubLine">${b.author ? `<span class="bookAuthor">${esc(b.author)}</span>` : ""}${stars}</div>` : ""}<p>${b.page} of ${b.total} pages</p><progress max="${b.total}" value="${b.page}"></progress>${b.note ? `<small class="bookQuoteSnippet">“${esc(b.note)}”</small>` : ""}</div></div>`,
     "book",
     b.id,
   );
+  if (!showActiveToggle || b.page >= b.total) return rowBtn;
+  return `<div class="bookCardWrap">${rowBtn}${isCurrent ? `<span class="bookActiveBadge">Current read</span>` : btn("setActiveBook", "Set " + b.title + " as current read", "Set current", "textbutton bookPinBtn", b.id)}</div>`;
 }
 
 function shelfView() {
@@ -2573,17 +2568,17 @@ function shelfView() {
           )
           .join("")}
       </div>
-      ${btn("book", "Add a book", icon("plus") + "Add book", "primary")}
+      ${btn("addBook", "Add a book", icon("plus") + "Add book", "primary")}
     </div>
   </div>
   <div class="shelfStage">
     <div class="shelf3d" role="list" aria-label="3D Bookshelf">${
       shown
         .map((b, i) => {
-          const thick = Math.max(42, Math.min(58, Math.round(34 + (b.total || 200) / 18)));
-          const tall = 178 + (strHash(b.id || b.title) % 24);
+          const thick = Math.max(42, Math.min(56, Math.round(34 + (b.total || 200) / 18)));
+          const tall = 174 + (strHash(b.id || b.title) % 22);
           const pct = b.total ? Math.round((b.page / b.total) * 100) : 0;
-          return `<div class="bookSlot" role="listitem">${btn(
+          return `<div class="bookSlot" role="listitem" style="--slotW:${thick}px">${btn(
             "book",
             "Open " + b.title,
             `<span class="book3d" style="${bookStyleVars(b)};--thick:${thick}px;--tall:${tall}px;--idx:${i}">
@@ -2610,7 +2605,7 @@ function shelfView() {
     }</div>
     <div class="shelfPlank" aria-hidden="true"></div>
   </div>
-  <div class="grid shelfGrid">${shown.map((b) => '<div class="item bookItem">' + bookRow(b) + "</div>").join("")}</div></section>`;
+  <div class="grid shelfGrid">${shown.map((b) => '<div class="item bookItem">' + bookRow(b, true) + "</div>").join("")}</div></section>`;
 }
 
 function monthly() {
@@ -3121,7 +3116,7 @@ function capture(e) {
         undo: true,
       });
     }
-    if (books.length === 0) return editBook({ page: chosen.n });
+    if (books.length === 0) return addBook({ page: chosen.n });
     bookIncrement = chosen.n;
     return open("Which book?", books.map(bookRow).join(""));
   }
@@ -3270,8 +3265,7 @@ function editHabit(h = {}) {
         )
         .join("") +
       `</div>` +
-      `<label class="checkRow"><input type="checkbox" name="showToday" value="1" ${isShown ? "checked" : ""}><span>Show on Today dashboard (history stays saved if unchecked)</span></label>` +
-      submit("Save habit", h.id ? "deleteHabits" : "", h.id),
+      `<label class="toggleCard"><input type="checkbox" name="showToday" value="1" ${isShown ? "checked" : ""}><span class="toggleCopy"><strong>Show on Today</strong><small>History and streaks stay saved if hidden</small></span><span class="switchPill" aria-hidden="true"><i></i></span></label>`,
     (v) => {
       const payload = {
         title: String(v.title || "").trim() || "Habit",
@@ -3283,6 +3277,10 @@ function editHabit(h = {}) {
       };
       if ([0, 1, 2].includes(h.flower)) payload.flower = h.flower;
       put("habits", h, payload);
+    },
+    {
+      className: "habitDialog",
+      footer: `<div class="actions">${h.id ? ic("deleteHabits", "Delete", "trash-2", "circle danger", h.id) : ""}${btn("close", "Cancel", "Cancel", "soft")}<button type="submit" class="primary">Save habit</button></div>`,
     },
   );
   const updatePreview = () => {
@@ -3430,12 +3428,45 @@ function pomoSettings() {
   );
 }
 
-function editBook(b = {}) {
-  const p = Math.min(b.total || Infinity, (b.page || 0) + bookIncrement);
-  bookIncrement = 0;
-  const pct = b.total ? Math.round((p / b.total) * 100) : 0;
+let savingBook = false;
+let pageTurnAnim = null;
+
+function playPageTurnAnimation() {
+  const leaf = $("#bookLeaf");
+  if (!leaf || reduceMotion.matches) return;
+  if (pageTurnAnim) {
+    try {
+      pageTurnAnim.cancel();
+    } catch {}
+    pageTurnAnim = null;
+  }
+  pageTurnAnim = leaf.animate(
+    [
+      { opacity: 0.94, transform: "rotateY(0deg)" },
+      { opacity: 0.88, transform: "rotateY(-64deg)", offset: 0.55 },
+      { opacity: 0, transform: "rotateY(-128deg)" },
+    ],
+    { duration: 380, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+  );
+  pageTurnAnim.onfinish = () => {
+    pageTurnAnim = null;
+  };
+}
+
+function showBookFormError(msg, focusSel = "") {
+  const el = $("#bookFormError");
+  if (el) {
+    el.textContent = msg;
+    el.hidden = false;
+  } else {
+    notify(msg);
+  }
+  if (focusSel) $(focusSel)?.focus();
+}
+
+function pickUnusedBookColor(existingBooks) {
   const usedColors = new Set(
-    state.books.map((x) => (Number.isInteger(x.color) ? x.color : -1)),
+    existingBooks.map((x) => (Number.isInteger(x.color) ? x.color : -1)),
   );
   const availColors = BOOK_PALETTES.map((_, i) => i).filter(
     (i) => !usedColors.has(i),
@@ -3443,47 +3474,208 @@ function editBook(b = {}) {
   const pool = availColors.length
     ? availColors
     : BOOK_PALETTES.map((_, i) => i);
-  const chosenColor = Number.isInteger(b.color)
-    ? b.color
-    : pool[Math.floor(Math.random() * pool.length)];
-  const previewBook = { ...b, color: chosenColor };
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+async function saveBookRecord(existingBook, v) {
+  if (savingBook) return;
+  const errEl = $("#bookFormError");
+  if (errEl) errEl.hidden = true;
+
+  const title = String(v.title || "").trim();
+  if (!title) {
+    return showBookFormError("Enter a book title.", "#bookTitleInput");
+  }
+  const total = Number(v.total);
+  const rawPage = String(v.page ?? "0").trim();
+  const page = rawPage === "" ? 0 : Number(rawPage);
+
+  if (!Number.isFinite(total) || total < 1 || Math.floor(total) !== total) {
+    return showBookFormError("Enter a valid total number of pages (at least 1).", "#bookTotalInput");
+  }
+  if (!Number.isFinite(page) || page < 0 || Math.floor(page) !== page) {
+    return showBookFormError("Current page must be 0 or higher.", "#bookPageInput");
+  }
+  if (page > total) {
+    return showBookFormError(
+      `Current page (${page}) cannot exceed total pages (${total}).`,
+      "#bookPageInput",
+    );
+  }
+
+  savingBook = true;
+  const saveBtn = $("dialog button.primary[type='submit']");
+  if (saveBtn) saveBtn.disabled = true;
+
+  try {
+    const isEdit = Boolean(existingBook?.id);
+    const stableId = isEdit ? existingBook.id : uid();
+    const record = {
+      id: stableId,
+      title: title.slice(0, 140),
+      author: String(v.author || "").trim().slice(0, 100),
+      page,
+      total,
+      rating: Math.max(0, Math.min(5, Math.round(Number(v.rating) || 0))),
+      note: String(v.note || "").trim().slice(0, 500),
+      color: Number.isFinite(Number(v.color))
+        ? Math.max(0, Math.floor(Number(v.color)))
+        : pickUnusedBookColor(state.books),
+      updatedAt: Date.now(),
+    };
+
+    const prevBook = isEdit ? structuredClone(existingBook) : null;
+    const prevActive = state.activeBookId || "";
+
+    pushScopedUndo(isEdit ? "Update book" : "Add book", (draft) => {
+      if (isEdit) {
+        const idx = draft.books.findIndex((x) => x.id === stableId);
+        if (idx >= 0) draft.books[idx] = structuredClone(prevBook);
+      } else {
+        draft.books = draft.books.filter((x) => x.id !== stableId);
+      }
+      draft.activeBookId = prevActive;
+    });
+
+    const res = await mutateState(isEdit ? "Update book" : "Add book", (draft) => {
+      if (isEdit) {
+        const idx = draft.books.findIndex((x) => x.id === stableId);
+        if (idx >= 0) draft.books[idx] = { ...draft.books[idx], ...record };
+        else draft.books.push(structuredClone(record));
+      } else {
+        draft.books.push(structuredClone(record));
+        if (!draft.activeBookId && record.page < record.total) {
+          draft.activeBookId = stableId;
+        }
+      }
+    });
+
+    if (!res.ok) {
+      undoStack.pop();
+      showBookFormError("Could not save book: " + (res.error || "Storage error"));
+      return;
+    }
+
+    if (!isEdit && view === "shelf" && shelfFilter !== "all") {
+      const nextStatus = bookStatus(record);
+      if (shelfFilter !== nextStatus) shelfFilter = nextStatus;
+    }
+
+    finish(isEdit ? `Updated “${record.title}”` : `Added “${record.title}”`, {
+      undo: true,
+    });
+  } finally {
+    savingBook = false;
+    if (saveBtn && saveBtn.isConnected) saveBtn.disabled = false;
+  }
+}
+
+function addBook(prefill = {}) {
+  const chosenColor = pickUnusedBookColor(state.books);
+  const startPage = Math.max(0, Math.round(Number(prefill.page ?? bookIncrement ?? 0) || 0));
+  bookIncrement = 0;
+
   open(
-    b.id ? "Reading progress" : "New book",
-    `<input type="hidden" name="color" id="bookColorInput" value="${chosenColor}">` +
-      (b.id
-        ? `<div class="flipbookStage"><div class="flipbook" id="modalBook3d" style="${bookStyleVars(previewBook)}"><div class="bookPages"><span class="bookPct">${pct}%</span><strong class="bookCount">${p} / ${b.total} pages</strong><div class="bookBar"><i style="width:${pct}%"></i></div></div><div class="bookLeaf" id="bookLeaf" aria-hidden="true"></div><div class="cover"><div class="coverFront"><span class="coverSpine"></span><span class="coverFrameInner"><span class="coverEmblemTop">✦</span><span class="coverTitle">${esc(b.title)}</span></span></div><div class="coverBack"><span class="coverEmblem">✦</span></div></div></div></div><div class="pagecontrols">${[
-            5, 10, 25,
-          ]
-            .map((n) => btn("pages", "Read " + n + " pages", "+ " + n, "soft", n))
-            .join("")}${ic("shuffleBookColor", "Shuffle cover color", "palette", "circle tinted")}</div>`
-        : "") +
-      field("Title", "title", b.title) +
-      field("Author · optional", "author", b.author || "", "text", 'maxlength="80" placeholder="Author name"') +
-      '<div class="pair">' +
-      field("Current page", "page", p, "number", 'required min="0"') +
-      field("Total pages", "total", b.total, "number", 'required min="1"') +
-      "</div>" +
-      `<div class="ratingField"><span class="fileFieldLabel">Rating · optional</span><div class="starPicker" role="radiogroup" aria-label="Book rating">${[0, 1, 2, 3, 4, 5]
-        .map(
-          (r) =>
-            `<label class="starOpt"><input type="radio" name="rating" value="${r}" ${(b.rating || 0) === r ? "checked" : ""}><span>${r === 0 ? "None" : "★".repeat(r)}</span></label>`,
-        )
-        .join("")}</div></div>` +
-      `<label>Favorite quote or note · optional<textarea name="note" class="bookNoteArea" maxlength="320" placeholder="A line worth remembering…">${esc(b.note || "")}</textarea></label>` +
-      submit("Save book", b.id ? "deleteBooks" : "", b.id),
-    (v) => {
-      if (+v.total < +v.page) return notify("Current page exceeds total pages");
-      put("books", b, {
-        title: v.title,
-        author: String(v.author || "").trim(),
-        page: +v.page,
-        total: +v.total,
-        rating: Math.max(0, Math.min(5, Number(v.rating) || 0)),
-        note: String(v.note || "").trim(),
-        color: Number.isFinite(+v.color) ? +v.color : chosenColor,
-      });
+    "Add book",
+    `<input type="hidden" name="color" id="bookColorInput" value="${chosenColor}">
+     <p class="formError" id="bookFormError" hidden role="alert"></p>
+     ${field("Title", "title", prefill.title || "", "text", 'id="bookTitleInput" required autofocus maxlength="140" placeholder="e.g. The Left Hand of Darkness"')}
+     ${field("Author · optional", "author", prefill.author || "", "text", 'id="bookAuthorInput" maxlength="80" placeholder="Author name"')}
+     <div class="pair">
+       ${field("Total pages", "total", prefill.total || "", "number", 'id="bookTotalInput" required min="1" max="50000" placeholder="e.g. 320"')}
+       ${field("Current page", "page", startPage, "number", 'id="bookPageInput" required min="0"')}
+     </div>
+     <div class="bookPaletteField">
+       <span class="fileFieldLabel">Cover color · optional</span>
+       <div class="bookSwatchRow" role="radiogroup" aria-label="Book cover color">
+         ${BOOK_PALETTES.map(
+           (p, idx) =>
+             `<label class="bookSwatchOpt"><input type="radio" name="bookSwatch" value="${idx}" ${idx === chosenColor ? "checked" : ""}><span class="bookSwatch" style="background:linear-gradient(145deg,${p.bg1},${p.bg2});border-color:${p.foil}" title="Cover theme ${idx + 1}"></span></label>`,
+         ).join("")}
+       </div>
+     </div>`,
+    (v) => saveBookRecord(null, v),
+    {
+      className: "addBookDialog",
+      novalidate: true,
+      footer: `<div class="actions">${btn("close", "Cancel", "Cancel", "soft")}<button type="submit" class="primary">Save book</button></div>`,
     },
   );
+
+  modal.querySelectorAll('input[name="bookSwatch"]').forEach((r) => {
+    r.addEventListener("change", () => {
+      if ($("#bookColorInput")) $("#bookColorInput").value = r.value;
+    });
+  });
+}
+
+function editBook(b = {}) {
+  if (!b || !b.id) return addBook(b || {});
+  const p = Math.min(b.total || Infinity, (b.page || 0) + bookIncrement);
+  bookIncrement = 0;
+  const pct = b.total ? Math.round((p / b.total) * 100) : 0;
+  const chosenColor = Number.isInteger(b.color)
+    ? b.color
+    : pickUnusedBookColor(state.books);
+  const previewBook = { ...b, color: chosenColor };
+  const isCurrentActive = getCurrentRead()?.id === b.id;
+
+  open(
+    "Reading progress",
+    `<input type="hidden" name="color" id="bookColorInput" value="${chosenColor}">
+     <div class="bookEditorWide">
+       <div class="bookStageCol">
+         <div class="flipbookStage">
+           <div class="flipbook" id="modalBook3d" style="${bookStyleVars(previewBook)}">
+             <div class="bookPages"><span class="bookPct">${pct}%</span><strong class="bookCount">${p} / ${b.total} pages</strong><div class="bookBar"><i style="width:${pct}%"></i></div></div>
+             <div class="bookLeaf" id="bookLeaf" aria-hidden="true"></div>
+             <div class="cover"><div class="coverFront"><span class="coverSpine"></span><span class="coverFrameInner"><span class="coverEmblemTop">✦</span><span class="coverTitle">${esc(b.title)}</span></span></div><div class="coverBack"><span class="coverEmblem">✦</span></div></div>
+           </div>
+         </div>
+         <div class="pagecontrols">${[5, 10, 25]
+           .map((n) => btn("pages", "Read " + n + " pages", "+ " + n, "soft", n))
+           .join("")}${ic("shuffleBookColor", "Shuffle cover color", "palette", "circle tinted")}</div>
+         ${b.page < b.total ? (isCurrentActive ? `<span class="bookCurrentBadge">${icon("star")}Current active read</span>` : btn("setActiveBook", "Make this your current read", icon("star") + "Set as current read", "soft bookActiveToggle", b.id)) : ""}
+       </div>
+       <div class="bookFieldsCol">
+         <p class="formError" id="bookFormError" hidden role="alert"></p>
+         ${field("Title", "title", b.title, "text", 'id="bookTitleInput" required maxlength="140"')}
+         ${field("Author · optional", "author", b.author || "", "text", 'id="bookAuthorInput" maxlength="80" placeholder="Author name"')}
+         <div class="pair">
+           ${field("Current page", "page", p, "number", 'id="bookPageInput" required min="0"')}
+           ${field("Total pages", "total", b.total, "number", 'id="bookTotalInput" required min="1" max="50000"')}
+         </div>
+         <div class="ratingField"><span class="fileFieldLabel">Rating · optional</span><div class="starPicker" role="radiogroup" aria-label="Book rating">${[0, 1, 2, 3, 4, 5]
+           .map(
+             (r) =>
+               `<label class="starOpt"><input type="radio" name="rating" value="${r}" ${(b.rating || 0) === r ? "checked" : ""}><span>${r === 0 ? "None" : "★".repeat(r)}</span></label>`,
+           )
+           .join("")}</div></div>
+         <label>Favorite quote or note · optional<textarea name="note" class="bookNoteArea" maxlength="320" placeholder="A line worth remembering…">${esc(b.note || "")}</textarea></label>
+       </div>
+     </div>`,
+    (v) => saveBookRecord(b, v),
+    {
+      className: "editBookDialog",
+      novalidate: true,
+      footer: `<div class="actions">${ic("deleteBooks", "Delete", "trash-2", "circle danger", b.id)}${btn("close", "Cancel", "Cancel", "soft")}<button type="submit" class="primary">Save progress</button></div>`,
+    },
+  );
+
+  const syncBookPreview = () => {
+    const cur = Math.max(0, Number($("#bookPageInput")?.value) || 0);
+    const tot = Math.max(1, Number($("#bookTotalInput")?.value) || 1);
+    const clampedPct = Math.min(100, Math.round((cur / tot) * 100));
+    const countEl = $(".flipbook .bookCount");
+    if (countEl) countEl.textContent = `${cur} / ${tot} pages`;
+    const pctEl = $(".flipbook .bookPct");
+    if (pctEl) pctEl.textContent = `${clampedPct}%`;
+    const bar = $(".flipbook .bookBar i");
+    if (bar) bar.style.width = `${clampedPct}%`;
+    playPageTurnAnimation();
+  };
+  $("#bookPageInput")?.addEventListener("input", syncBookPreview);
+  $("#bookTotalInput")?.addEventListener("input", syncBookPreview);
 }
 
 function editExpense(t = {}) {
@@ -3825,6 +4017,7 @@ function breathe() {
 
 async function settings() {
   const sc = sceneKind();
+  const ap = getAudioPrefs();
   const hasPre = (await store.hasPreRestoreBackup()).exists;
   open(
     "Your planner",
@@ -3836,6 +4029,14 @@ async function settings() {
       'required maxlength="24"',
     ) +
       `<div class="sceneSetting"><span class="fileFieldLabel">Scene theme</span><div class="sceneSwitchRow" role="radiogroup" aria-label="Scene theme">${btn("setScene", "Koi pond scene", icon("droplets") + "<span>Koi pond</span>", "sceneOpt " + (sc === "pond" ? "active" : ""), "pond", `role="radio" aria-checked="${sc === "pond"}"`)}${btn("setScene", "Meadow home scene", icon("flower-2") + "<span>Meadow home</span>", "sceneOpt " + (sc === "meadow" ? "active" : ""), "meadow", `role="radio" aria-checked="${sc === "meadow"}"`)}</div></div>` +
+      `<div class="audioSettingBox">
+        <div class="row"><h3>${icon("volume-2")}Sound & audio</h3><span class="audioVolBadge" id="audioVolLabel">${Math.round(ap.volume * 100)}%</span></div>
+        <label class="toggleCard compact"><input type="checkbox" id="audMasterMute" ${ap.masterMute ? "checked" : ""}><span class="toggleCopy"><strong>Master mute</strong><small>Silence all audio across focus & scenes</small></span><span class="switchPill" aria-hidden="true"><i></i></span></label>
+        <div class="audioChanRow"><label class="toggleCard compact"><input type="checkbox" id="audChime" ${ap.chimeEnabled ? "checked" : ""}><span class="toggleCopy"><strong>Focus & break chime</strong></span><span class="switchPill" aria-hidden="true"><i></i></span></label>${btn("testSound", "Test focus chime", icon("play") + "Test", "soft", "bell")}</div>
+        <div class="audioChanRow"><label class="toggleCard compact"><input type="checkbox" id="audSfx" ${ap.sfxEnabled ? "checked" : ""}><span class="toggleCopy"><strong>Meadow cat & cues</strong></span><span class="switchPill" aria-hidden="true"><i></i></span></label>${btn("testSound", "Test cat cue", icon("play") + "Test", "soft", "cat")}</div>
+        <label class="audioVolLabel">Volume<input id="audVolume" type="range" min="0" max="100" value="${Math.round(ap.volume * 100)}"></label>
+        <small class="audioHonestNote">Background music / ambience tracks are not bundled in this offline build — timers & wellness cues work cleanly silently or with bell chime.</small>
+      </div>` +
       '<p>Entries stay in this browser. Export a backup before clearing site data or moving devices.</p><div class="inline">' +
       btn("export", "Export backup", "Export backup", "soft") +
       btn("import", "Restore backup", "Restore", "soft") +
@@ -3855,8 +4056,7 @@ async function settings() {
             "Remove untouched examples",
             "textbutton",
           )
-        : "") +
-      submit(),
+        : ""),
     (v) => {
       const nextName = v.name.trim() || "Sai";
       const prevName = state.profile;
@@ -3868,7 +4068,36 @@ async function settings() {
       });
       finish("Profile updated", { undo: true });
     },
+    {
+      className: "settingsDialog",
+      footer: `<div class="actions">${btn("close", "Close settings", "Cancel", "soft")}<button type="submit" class="primary">Save settings</button></div>`,
+    },
   );
+  const saveAudioUi = async () => {
+    const nextAudio = {
+      masterMute: Boolean($("#audMasterMute")?.checked),
+      chimeEnabled: Boolean($("#audChime")?.checked),
+      sfxEnabled: Boolean($("#audSfx")?.checked),
+      ambienceEnabled: false,
+      volume: Math.max(0, Math.min(1, (Number($("#audVolume")?.value) || 0) / 100)),
+    };
+    if ($("#audioVolLabel")) {
+      $("#audioVolLabel").textContent = Math.round(nextAudio.volume * 100) + "%";
+    }
+    if (nextAudio.masterMute || nextAudio.volume <= 0.005) audioMgr.stopAll();
+    await mutateState("Audio preferences", (draft) => {
+      draft.audioPrefs = nextAudio;
+    });
+    if (view === "today") render();
+  };
+  ["#audMasterMute", "#audChime", "#audSfx", "#audVolume"].forEach((sel) => {
+    $(sel)?.addEventListener("change", saveAudioUi);
+  });
+  $("#audVolume")?.addEventListener("input", () => {
+    if ($("#audioVolLabel")) {
+      $("#audioVolLabel").textContent = (Number($("#audVolume")?.value) || 0) + "%";
+    }
+  });
   $("#restore").onchange = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -4687,23 +4916,18 @@ document.addEventListener("click", async (e) => {
         },
       );
     case "pages": {
-      const input = $("dialog [name=page]");
-      const total = +$("dialog [name=total]").value || 1;
-      const next = Math.min(total, +input.value + Number(id));
+      const input = $("#bookPageInput") || $("dialog [name=page]");
+      const total = +($("dialog [name=total]")?.value || 1);
+      const next = Math.min(total, (+input.value || 0) + Number(id));
       input.value = next;
-      const pct = Math.round((next / total) * 100);
+      const pct = Math.min(100, Math.round((next / total) * 100));
       const countEl = $(".flipbook .bookCount");
       if (countEl) countEl.textContent = `${next} / ${total} pages`;
       const pctEl = $(".flipbook .bookPct");
       if (pctEl) pctEl.textContent = `${pct}%`;
       const bar = $(".flipbook .bookBar i");
       if (bar) bar.style.width = `${pct}%`;
-      const leaf = $("#bookLeaf");
-      if (leaf && !reduceMotion.matches) {
-        leaf.classList.remove("turning");
-        void leaf.offsetWidth;
-        leaf.classList.add("turning");
-      }
+      playPageTurnAnimation();
       return;
     }
     case "shuffleBookColor": {
@@ -4797,15 +5021,65 @@ document.addEventListener("click", async (e) => {
       if ($("#pomoLongInput")) $("#pomoLongInput").value = l;
       return;
     }
-    case "pomoSound":
-      pomo.sound = !pomo.sound;
-      if (pomo.sound) playSoftSound("bell");
+    case "pomoSound": {
+      const cur = getAudioPrefs();
+      const wasActive = !cur.masterMute && cur.chimeEnabled && cur.volume > 0;
+      const nextAudio = wasActive
+        ? { ...cur, chimeEnabled: false }
+        : { ...cur, masterMute: false, chimeEnabled: true, volume: cur.volume > 0.05 ? cur.volume : 0.65 };
+      if (!nextAudio.chimeEnabled) audioMgr.stopAll();
+      await mutateState("Audio chime setting", (draft) => {
+        draft.audioPrefs = nextAudio;
+      });
+      if (nextAudio.chimeEnabled) playSoftSound("bell");
       render();
+      notify(nextAudio.chimeEnabled ? "Focus chime enabled" : "Focus chime muted");
       return;
+    }
+    case "testSound": {
+      const kind = id === "cat" ? "cat" : "bell";
+      const res = await playSoftSound(kind, { forcePreview: true });
+      notify(
+        res.played
+          ? kind === "cat"
+            ? "Previewed Meadow cat cue"
+            : "Previewed Focus chime"
+          : "Audio blocked by browser until gesture",
+      );
+      return;
+    }
     case "breatheDur":
       return;
+    case "addBook":
+      return addBook();
     case "book":
-      return editBook(find("books"));
+      return id ? editBook(find("books")) : addBook();
+    case "setActiveBook": {
+      const bx = find("books");
+      if (!bx) return;
+      const prevActive = state.activeBookId || "";
+      pushScopedUndo("Set active book", (draft) => {
+        draft.activeBookId = prevActive;
+      });
+      await mutateState("Set active book", (draft) => {
+        draft.activeBookId = bx.id;
+      });
+      if (modal.open) {
+        const pinBtn = $("dialog .bookActiveToggle");
+        if (pinBtn) {
+          const badge = document.createElement("span");
+          badge.className = "bookCurrentBadge";
+          badge.innerHTML = `${icon("star")}Current active read`;
+          pinBtn.replaceWith(badge);
+          draw();
+        }
+        render();
+      } else {
+        render();
+      }
+      notify(`Active read · ${bx.title}`, { undo: true });
+      return;
+    }
     case "closeCelebrate":
       $("#celebrateOverlay")?.remove();
       return;
