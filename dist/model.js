@@ -214,6 +214,84 @@ export function streak(days, through) {
 export const SCHEMA_VERSION = 2;
 export const BUILTIN_TRACKERS = ["water", "sleep", "breathe", "mood", "note"];
 
+export function waterGoalForDay(targetDay, dayRecord, state) {
+  const explicit = Number(dayRecord?.waterGoal);
+  if (Number.isFinite(explicit) && explicit >= 1) return clampInt(explicit, 1, 24, 8);
+  const cfg = Number(state?.trackerConfig?.waterGoal);
+  return Number.isFinite(cfg) && cfg >= 1 ? clampInt(cfg, 1, 24, 8) : 8;
+}
+
+export function focusMinutesForDay(targetDay, state) {
+  const prefsFocus = Number(state?.timerPrefs?.focus) || 25;
+  const completed = Array.isArray(state?.completedPomodoros)
+    ? state.completedPomodoros.filter((p) => p.startedDay === targetDay && p.mode === "focus")
+    : [];
+  const loggedMins = completed.reduce((s, p) => s + (Number(p.minutes) || prefsFocus), 0);
+  const rawCount = Number(state?.days?.[targetDay]?.pomodoros) || 0;
+  const extraLegacy = Math.max(0, rawCount - completed.length);
+  return loggedMins + extraLegacy * prefsFocus;
+}
+
+/**
+ * Resolves the canonical ordered list of active tracker keys ("builtin:<type>" and "habit:<id>")
+ * and hidden keys without breaking historical data or special built-in widgets.
+ */
+export function resolveTrackerLayout(state) {
+  const cfg = normalizeTrackerConfig(state?.trackerConfig);
+  const hiddenBuiltins = new Set(cfg.hidden);
+  const habits = Array.isArray(state?.habits) ? state.habits : [];
+  const activeHabits = habits.filter((h) => !h.hidden && !h.archived);
+
+  const defaultKeys = [
+    "builtin:water",
+    activeHabits[0] ? `habit:${activeHabits[0].id}` : null,
+    "builtin:sleep",
+    activeHabits[1] ? `habit:${activeHabits[1].id}` : null,
+    activeHabits[2] ? `habit:${activeHabits[2].id}` : null,
+    "builtin:breathe",
+    "builtin:mood",
+    "builtin:note",
+    ...activeHabits.slice(3).map((h) => `habit:${h.id}`),
+  ].filter(Boolean);
+
+  const allValidActive = new Set([
+    ...BUILTIN_TRACKERS.filter((b) => !hiddenBuiltins.has(`builtin:${b}`) && !hiddenBuiltins.has(b)).map(
+      (b) => `builtin:${b}`,
+    ),
+    ...activeHabits.map((h) => `habit:${h.id}`),
+  ]);
+
+  const ordered = [];
+  const seen = new Set();
+  for (const k of cfg.order) {
+    if (allValidActive.has(k) && !seen.has(k)) {
+      ordered.push(k);
+      seen.add(k);
+    }
+  }
+  for (const k of defaultKeys) {
+    if (allValidActive.has(k) && !seen.has(k)) {
+      ordered.push(k);
+      seen.add(k);
+    }
+  }
+  for (const k of allValidActive) {
+    if (!seen.has(k)) {
+      ordered.push(k);
+      seen.add(k);
+    }
+  }
+
+  const hiddenKeys = [
+    ...BUILTIN_TRACKERS.filter(
+      (b) => hiddenBuiltins.has(`builtin:${b}`) || hiddenBuiltins.has(b),
+    ).map((b) => `builtin:${b}`),
+    ...habits.filter((h) => h.hidden || h.archived).map((h) => `habit:${h.id}`),
+  ];
+
+  return { ordered, hiddenKeys, waterGoal: cfg.waterGoal };
+}
+
 export function isDateKey(d) {
   if (typeof d !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
   const parsed = date(d);

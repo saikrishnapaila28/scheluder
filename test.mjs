@@ -13,6 +13,11 @@ import {
   seed,
   hydrateState,
   validateAndMigrateBackup,
+  resolveTrackerLayout,
+  waterGoalForDay,
+  focusMinutesForDay,
+  normalizeTimerPrefs,
+  normalizePomoSession,
 } from "./dist/model.js";
 const day = "2026-12-23";
 assert.deepEqual(interpret("dentist Friday 3pm", day), {
@@ -153,4 +158,55 @@ assert.equal(
   false,
 );
 
-console.log("All schema & model checks passed.");
+// Phase 1A & 1B model checks: tracker ordering, hiding, water goal history, timer state/minutes
+const s = seed(day);
+const h1 = s.habits[0].id;
+const sCustom = {
+  ...s,
+  habits: [...s.habits, { id: "h-hidden", title: "Archived", days: [day], hidden: true }],
+  trackerConfig: {
+    waterGoal: 10,
+    order: [`habit:${h1}`, "builtin:mood"],
+    hidden: ["builtin:note"],
+  },
+};
+const layout = resolveTrackerLayout(sCustom);
+assert.equal(layout.ordered[0], `habit:${h1}`);
+assert.equal(layout.ordered[1], "builtin:mood");
+assert.equal(layout.ordered.includes("builtin:note"), false);
+assert.equal(layout.ordered.includes("habit:h-hidden"), false);
+assert.deepEqual(layout.hiddenKeys.sort(), ["builtin:note", "habit:h-hidden"]);
+
+// Water target on day preserves historical explicit waterGoal
+assert.equal(waterGoalForDay("2026-12-22", { water: 8, waterGoal: 8 }, sCustom), 8);
+assert.equal(waterGoalForDay("2026-12-24", { water: 4 }, sCustom), 10);
+
+// Focus session minutes combine completedPomodoros + legacy fallback cleanly
+const timerState = {
+  ...s,
+  timerPrefs: normalizeTimerPrefs({ focus: 50, short: 10, long: 20, breathMinutes: 2 }),
+  days: {
+    [day]: { pomodoros: 3 },
+  },
+  completedPomodoros: [
+    { id: "p1", mode: "focus", minutes: 50, startedDay: day, completedAt: 1000 },
+    { id: "p2", mode: "focus", minutes: 25, startedDay: day, completedAt: 2000 },
+  ],
+};
+assert.equal(focusMinutesForDay(day, timerState), 50 + 25 + 50);
+assert.equal(
+  normalizePomoSession({
+    id: "sess-1",
+    mode: "focus",
+    durationSec: 1500,
+    startAt: 100,
+    endAt: 200,
+    pausedRemaining: 1500,
+    startedDay: day,
+    state: "running",
+  }).id,
+  "sess-1",
+);
+assert.equal(normalizePomoSession({ id: "bad", startedDay: "not-a-date" }), null);
+
+console.log("All schema, tracker, timer & model checks passed.");

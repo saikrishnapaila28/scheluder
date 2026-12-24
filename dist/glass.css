@@ -7535,3 +7535,286 @@ button:active {
     display: none !important;
   }
 }
+
+/* Phase 1A + 1B: Accessible Habit Slots, Manage Trackers, Color Picker, & Breathe Controls */
+.tileSlot {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+.tileSlot > .tile {
+  width: 100%;
+}
+.tileTop {
+  padding-right: 34px;
+}
+.tileEdit {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  transition: background 0.18s var(--ease), color 0.18s var(--ease), transform 0.18s var(--ease);
+}
+.tileEdit svg {
+  width: 13px;
+  height: 13px;
+}
+.tileEdit:hover,
+.tileEdit:focus-visible {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+  transform: scale(1.06);
+}
+[data-mode="day"] .tileEdit {
+  color: rgba(28, 34, 48, 0.65);
+  background: rgba(255, 255, 255, 0.56);
+  border-color: rgba(24, 34, 48, 0.14);
+}
+[data-mode="day"] .tileEdit:hover,
+[data-mode="day"] .tileEdit:focus-visible {
+  background: #ffffff;
+  color: #1c2432;
+}
+.manageHabitsBtn {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 0.84rem;
+  gap: 6px;
+  display: inline-flex;
+  align-items: center;
+}
+.manageHabitsBtn svg {
+  width: 14px;
+  height: 14px;
+}
+.colorPicker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.colorOpt input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.colorSwatch {
+  display: inline-grid;
+  place-items: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--sw, rgba(255, 255, 255, 0.14));
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.16s var(--ease), box-shadow 0.16s var(--ease);
+}
+.colorOpt input:checked + .colorSwatch {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent);
+  transform: scale(1.08);
+}
+.colorOpt input:focus-visible + .colorSwatch {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.checkRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.checkRow input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+.manageNote {
+  font-size: 0.86rem;
+  opacity: 0.82;
+  margin: 4px 0 12px;
+  line-height: 1.45;
+}
+.waterGoalBox {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+  margin-bottom: 14px;
+}
+.waterGoalBox.isHighlighted {
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.waterGoalBox label {
+  display: block;
+  margin: 0;
+}
+.waterGoalBox input {
+  max-width: 92px;
+  margin-top: 6px;
+}
+.waterGoalBox small {
+  display: block;
+  margin-top: 6px;
+  opacity: 0.78;
+  font-size: 0.78rem;
+}
+.manageSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 0 8px;
+}
+.manageSectionHead h3 {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 600;
+}
+.manageList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 36dvh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.manageRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+}
+.manageRow.isHidden {
+  opacity: 0.85;
+}
+.manageMeta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.manageMeta strong {
+  display: block;
+  font-size: 0.92rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.manageMeta small {
+  display: block;
+  font-size: 0.76rem;
+  opacity: 0.75;
+}
+.managePos {
+  min-width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 0.76rem;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.09);
+  flex: none;
+}
+.managePos.isScene {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 52%, transparent);
+}
+.manageIcon {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--ehue, var(--accent)) 18%, transparent);
+  color: var(--ehue, var(--ink));
+  flex: none;
+}
+.manageIcon svg {
+  width: 15px;
+  height: 15px;
+}
+.manageBtns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.manageBtns .circle[disabled] {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+.hiddenHabitList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.hiddenHabitRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line);
+}
+.mini.isFuture {
+  opacity: 0.38;
+  cursor: default;
+}
+.water.isDimmed {
+  opacity: 0.76;
+}
+.breatheDurs {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.breatheCustomLbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.84rem;
+  opacity: 0.88;
+}
+.breatheCustomLbl input {
+  width: 56px;
+  min-height: 34px;
+  padding: 4px 8px;
+  margin: 0;
+  text-align: center;
+}
+[data-mode="day"] .manageRow,
+[data-mode="day"] .waterGoalBox,
+[data-mode="day"] .hiddenHabitRow {
+  background: rgba(255, 255, 255, 0.45);
+}

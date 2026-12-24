@@ -13,6 +13,7 @@ import { draw } from "./assets/vendor.js";
 import { createStore } from "./store.js";
 import {
   SCHEMA_VERSION,
+  BUILTIN_TRACKERS,
   key,
   date,
   add,
@@ -26,6 +27,11 @@ import {
   streak,
   seed,
   validateAndMigrateBackup,
+  waterGoalForDay,
+  focusMinutesForDay,
+  resolveTrackerLayout,
+  normalizeTrackerConfig,
+  normalizeTimerPrefs,
 } from "./model.js";
 
 const $ = (s, root = document) => root.querySelector(s),
@@ -73,19 +79,57 @@ const CAT_REACTIONS = [
   "Meow~ ✿",
 ];
 const POMO_MODES = {
-  focus: ["Focus", 25],
-  short: ["Short break", 5],
-  long: ["Long break", 15],
+  focus: "Focus",
+  short: "Short break",
+  long: "Long break",
 };
-const pomo = {
-  mode: "focus",
-  seconds: 25 * 60,
-  total: 25 * 60,
-  running: false,
-  sound: true,
-  taskId: "",
-  timer: 0,
-};
+let pomoIdleMode = "focus";
+let pomoIdleTaskId = "";
+let pomoTicker = 0;
+let pomoCompleting = false;
+
+function getTimerPrefs() {
+  return normalizeTimerPrefs(state?.timerPrefs);
+}
+
+function activePomoSnapshot(now = Date.now()) {
+  const prefs = getTimerPrefs();
+  const sess = state?.pomoSession;
+  if (sess && (sess.state === "running" || sess.state === "paused")) {
+    const mode = POMO_MODES[sess.mode] ? sess.mode : "focus";
+    const total = Math.max(10, Number(sess.durationSec) || prefs[mode] * 60);
+    const seconds =
+      sess.state === "running" && Number.isFinite(sess.endAt)
+        ? Math.max(0, Math.ceil((sess.endAt - now) / 1000))
+        : Math.max(0, Math.round(sess.pausedRemaining ?? total));
+    return {
+      active: true,
+      id: sess.id,
+      mode,
+      total,
+      seconds,
+      running: sess.state === "running",
+      paused: sess.state === "paused",
+      startedDay: sess.startedDay || today(),
+      taskId: sess.taskId || "",
+    };
+  }
+  const mode = POMO_MODES[pomoIdleMode] ? pomoIdleMode : "focus";
+  const total = prefs[mode] * 60;
+  return {
+    active: false,
+    id: "",
+    mode,
+    total,
+    seconds: total,
+    running: false,
+    paused: false,
+    startedDay: today(),
+    taskId: pomoIdleTaskId,
+  };
+}
+
+const pomo = { sound: true };
 
 function playSoftSound(kind = "bell") {
   if (!pomo.sound && kind === "bell") return;
@@ -99,7 +143,6 @@ function playSoftSound(kind = "bell") {
     osc.connect(gain);
     gain.connect(ctx.destination);
     if (kind === "cat") {
-      // Gentle playful purr-chirp harmonic
       osc.type = "triangle";
       osc.frequency.setValueAtTime(420, now);
       osc.frequency.exponentialRampToValueAtTime(660, now + 0.11);
@@ -110,7 +153,6 @@ function playSoftSound(kind = "bell") {
       osc.start(now);
       osc.stop(now + 0.25);
     } else {
-      // Serene singing-bowl bell chime for Pomodoro completion
       osc.type = "sine";
       osc.frequency.setValueAtTime(528, now);
       osc.frequency.exponentialRampToValueAtTime(524, now + 1.3);
@@ -130,78 +172,210 @@ function formatClock(sec) {
 }
 
 function syncPomoUI() {
-  const clock = formatClock(pomo.seconds);
-  const pct = pomo.total > 0 ? ((pomo.total - pomo.seconds) / pomo.total) * 100 : 0;
+  const snap = activePomoSnapshot();
+  const clock = formatClock(snap.seconds);
+  const pct = snap.total > 0 ? ((snap.total - snap.seconds) / snap.total) * 100 : 0;
   document.querySelectorAll(".pomoClock").forEach((el) => (el.textContent = clock));
   document.querySelectorAll(".pomoArc").forEach((el) => {
     el.setAttribute("stroke-dashoffset", String((100 - pct).toFixed(2)));
   });
   document.querySelectorAll(".pomoToggleBtn").forEach((el) => {
-    el.innerHTML = icon(pomo.running ? "pause" : "play") + (pomo.running ? "Pause" : "Start");
+    el.innerHTML =
+      icon(snap.running ? "pause" : "play") +
+      (snap.running ? "Pause" : snap.paused ? "Resume" : "Start");
   });
   document.querySelectorAll(".pomoMiniTime").forEach((el) => {
-    el.textContent = pomo.running ? `${POMO_MODES[pomo.mode][0]} · ${clock}` : `${clock} focus`;
+    el.textContent = snap.running
+      ? `${POMO_MODES[snap.mode]} · ${clock}`
+      : snap.paused
+        ? `${clock} paused`
+        : `${clock} focus`;
   });
-  document.querySelectorAll(".pomoCard").forEach((el) => el.classList.toggle("isRunning", pomo.running));
+  document.querySelectorAll(".pomoCard").forEach((el) => el.classList.toggle("isRunning", snap.running));
   draw();
 }
 
-function completePomoSession(manual = false) {
-  clearInterval(pomo.timer);
-  pomo.timer = 0;
-  pomo.running = false;
-  if (pomo.mode === "focus") {
-    const targetDay = day;
-    mutateState("Complete focus session", (draft) => {
-      const dd = (draft.days[targetDay] ??= {});
-      dd.pomodoros = (dd.pomodoros || 0) + 1;
-    });
-    const dCount = (state.days[targetDay]?.pomodoros || 0);
-    playSoftSound("bell");
-    notify(manual ? "Focus session logged (+15 XP)" : "Focus session complete! Take a short break.");
-    pomo.mode = dCount % 4 === 0 ? "long" : "short";
-  } else {
-    playSoftSound("bell");
-    notify("Break finished · Ready to focus");
-    pomo.mode = "focus";
+function stopPomoTicker() {
+  clearInterval(pomoTicker);
+  pomoTicker = 0;
+}
+
+function startPomoTicker() {
+  stopPomoTicker();
+  if (state?.pomoSession?.state === "running") {
+    pomoTicker = setInterval(reconcilePomo, 250);
   }
-  pomo.total = POMO_MODES[pomo.mode][1] * 60;
-  pomo.seconds = pomo.total;
+}
+
+async function reconcilePomo() {
+  const sess = state?.pomoSession;
+  if (!sess || sess.state !== "running") {
+    stopPomoTicker();
+    return;
+  }
+  if (Date.now() >= sess.endAt) {
+    await completePomoSession(false, true);
+  } else {
+    syncPomoUI();
+  }
+}
+
+async function completePomoSession(manual = false, fromReconcile = false) {
+  if (pomoCompleting) return;
+  pomoCompleting = true;
+  stopPomoTicker();
+  try {
+    const snap = activePomoSnapshot();
+    if (fromReconcile && !snap.active) return;
+
+    const sessionId = snap.id || uid();
+    const completedMode = snap.mode;
+    const creditDay = snap.startedDay || today();
+    const durationMin = Math.max(1, Math.round(snap.total / 60));
+    const taskId = snap.taskId || "";
+
+    let alreadyLogged = false;
+    await mutateState("Complete focus session", (draft) => {
+      if (fromReconcile && !draft.pomoSession) {
+        alreadyLogged = true;
+        return false;
+      }
+      if (
+        draft.pomoSession &&
+        draft.pomoSession.id &&
+        draft.pomoSession.id !== sessionId
+      ) {
+        alreadyLogged = true;
+        return false;
+      }
+      draft.pomoSession = null;
+      if (completedMode === "focus") {
+        draft.completedPomodoros = Array.isArray(draft.completedPomodoros)
+          ? draft.completedPomodoros
+          : [];
+        if (draft.completedPomodoros.some((p) => p.id === sessionId)) {
+          alreadyLogged = true;
+          return;
+        }
+        draft.completedPomodoros.push({
+          id: sessionId,
+          mode: "focus",
+          minutes: durationMin,
+          startedDay: creditDay,
+          completedAt: Date.now(),
+          ...(taskId ? { taskId } : {}),
+        });
+        if (draft.completedPomodoros.length > 300) {
+          draft.completedPomodoros = draft.completedPomodoros.slice(-300);
+        }
+        const dd = (draft.days[creditDay] ??= {});
+        dd.pomodoros = (dd.pomodoros || 0) + 1;
+      }
+    });
+
+    if (alreadyLogged) {
+      if (view === "today") render();
+      else syncPomoUI();
+      return;
+    }
+
+    if (completedMode === "focus") {
+      const dCount = state.days[creditDay]?.pomodoros || 0;
+      pomoIdleMode = dCount % 4 === 0 ? "long" : "short";
+      playSoftSound("bell");
+      const dayNote = creditDay !== day ? ` (logged for ${fmt(creditDay)})` : "";
+      notify(
+        (manual ? "Focus session logged (+15 XP)" : "Focus session complete! Take a short break.") +
+          dayNote,
+      );
+    } else {
+      pomoIdleMode = "focus";
+      playSoftSound("bell");
+      notify("Break finished · Ready to focus");
+    }
+    if (view === "today") render();
+    else syncPomoUI();
+  } finally {
+    pomoCompleting = false;
+  }
+}
+
+async function togglePomo() {
+  const snap = activePomoSnapshot();
+  if (snap.running) {
+    stopPomoTicker();
+    const rem = snap.seconds;
+    await mutateState("Pause focus timer", (draft) => {
+      if (!draft.pomoSession) return false;
+      draft.pomoSession = {
+        ...draft.pomoSession,
+        state: "paused",
+        pausedRemaining: rem,
+        endAt: null,
+      };
+    });
+    syncPomoUI();
+    return;
+  }
+  const now = Date.now();
+  if (snap.paused && state.pomoSession) {
+    const rem = Math.max(1, snap.seconds);
+    await mutateState("Resume focus timer", (draft) => {
+      if (!draft.pomoSession) return false;
+      draft.pomoSession = {
+        ...draft.pomoSession,
+        state: "running",
+        pausedRemaining: rem,
+        endAt: now + rem * 1000,
+      };
+    });
+  } else {
+    const mode = snap.mode;
+    const durationSec = snap.total;
+    const sessionId = uid();
+    const startedDay = today();
+    const taskId = pomoIdleTaskId;
+    await mutateState("Start focus timer", (draft) => {
+      draft.pomoSession = {
+        id: sessionId,
+        mode,
+        durationSec,
+        startAt: now,
+        endAt: now + durationSec * 1000,
+        pausedRemaining: durationSec,
+        startedDay,
+        taskId,
+        state: "running",
+      };
+    });
+  }
+  startPomoTicker();
+  syncPomoUI();
+}
+
+async function setPomoMode(mode) {
+  if (!POMO_MODES[mode]) return;
+  stopPomoTicker();
+  pomoIdleMode = mode;
+  if (state.pomoSession) {
+    await mutateState("Switch timer mode", (draft) => {
+      draft.pomoSession = null;
+    });
+  }
   if (view === "today") render();
   else syncPomoUI();
 }
 
-function togglePomo() {
-  if (pomo.running) {
-    clearInterval(pomo.timer);
-    pomo.timer = 0;
-    pomo.running = false;
-    syncPomoUI();
-    return;
+async function resetPomo() {
+  stopPomoTicker();
+  if (state.pomoSession) {
+    pomoIdleMode = state.pomoSession.mode || pomoIdleMode;
+    await mutateState("Reset focus timer", (draft) => {
+      draft.pomoSession = null;
+    });
   }
-  pomo.running = true;
-  syncPomoUI();
-  clearInterval(pomo.timer);
-  pomo.timer = setInterval(() => {
-    if (!pomo.running) return;
-    pomo.seconds = Math.max(0, pomo.seconds - 1);
-    if (pomo.seconds <= 0) {
-      completePomoSession(false);
-    } else {
-      syncPomoUI();
-    }
-  }, 1000);
-}
-
-function setPomoMode(mode) {
-  if (!POMO_MODES[mode]) return;
-  clearInterval(pomo.timer);
-  pomo.timer = 0;
-  pomo.running = false;
-  pomo.mode = mode;
-  pomo.total = POMO_MODES[mode][1] * 60;
-  pomo.seconds = pomo.total;
-  render();
+  if (view === "today") render();
+  else syncPomoUI();
 }
 
 const undoStack = [];
@@ -226,6 +400,14 @@ const store = createStore({
 const boot = await store.load();
 let state = boot.state;
 storage = boot.storageHealthy;
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      reconcilePomo();
+    }
+  });
+}
 
 function mutateState(label, mutatorFn, opts = {}) {
   const promise = store.mutate(label, mutatorFn, {
@@ -538,7 +720,7 @@ function strHash(str) {
   }
   return Math.abs(h);
 }
-function habitMeta(title, customIcon = "") {
+function habitMeta(title, customIcon = "", customColor = "") {
   const clean = String(title ?? "").trim();
   const matched = HABIT_PRESETS.find((p) => p.match.test(clean));
   const base =
@@ -546,12 +728,12 @@ function habitMeta(title, customIcon = "") {
   return {
     icon: customIcon && customIcon !== "auto" ? customIcon : base.icon,
     motif: base.motif,
-    hue: base.hue,
+    hue: customColor || base.hue,
     tag: base.tag,
   };
 }
-function habitEmblem(title, customIcon = "", tended = false) {
-  const m = habitMeta(title, customIcon);
+function habitEmblem(title, customIcon = "", tended = false, customColor = "") {
+  const m = habitMeta(title, customIcon, customColor);
   const bgSvg =
     m.motif === "kinetic"
       ? `<circle cx="48" cy="48" r="39" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="14 7" opacity="0.45"/><path d="M18 32 A34 34 0 0 1 64 17 M78 64 A34 34 0 0 1 32 79" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity="0.72"/>`
@@ -659,80 +841,105 @@ function sleepValueText(v) {
   return `${hrs} ${hrs === 1 ? "hour" : "hours"}${mins ? ` ${mins} minutes` : ""}`;
 }
 
-function goals() {
-  const d = getDay(),
-    w = d.water || 0;
-  const entries = [
-    {
+function goals(targetDay = day) {
+  const d = state.days[targetDay] || {},
+    w = d.water || 0,
+    wGoal = waterGoalForDay(targetDay, d, state),
+    bPref = getTimerPrefs().breathMinutes;
+  const builtinMap = {
+    "builtin:water": {
+      key: "builtin:water",
       type: "water",
-      on: w >= 8,
-      progress: Math.min(1, w / 8),
+      on: w >= wGoal,
+      progress: Math.min(1, w / wGoal),
       action: "pour",
-      info: w + " / 8 glasses",
+      editDo: "manageHabits",
+      editId: "water",
+      editLabel: "Configure Drink water goal",
+      info: w + " / " + wGoal + " glasses",
       label: "Pour a glass",
     },
-    {
+    "builtin:sleep": {
+      key: "builtin:sleep",
       type: "sleep",
       on: d.sleep != null,
       progress: d.sleep != null ? 1 : 0,
       action: "rest",
+      editDo: "manageHabits",
+      editId: "sleep",
+      editLabel: "Configure Sleep tracker",
       info: d.sleep == null ? "Log hours" : displayTime(d.sleep),
       label: "Log sleep",
     },
-    {
+    "builtin:breathe": {
+      key: "builtin:breathe",
       type: "breathe",
       on: !!d.breath,
       progress: d.breath ? 1 : 0,
       action: "breathe",
-      info: d.breath ? d.breath + " min" : "1 min",
+      editDo: "manageHabits",
+      editId: "breathe",
+      editLabel: "Configure Breathe tracker",
+      info: d.breath ? d.breath + " min" : bPref + " min",
       label: "Start breathing",
     },
-    {
+    "builtin:mood": {
+      key: "builtin:mood",
       type: "mood",
       on: d.mood != null,
       progress: d.mood != null ? 1 : 0,
       action: "feel",
+      editDo: "manageHabits",
+      editId: "mood",
+      editLabel: "Configure Mood tracker",
       info: moods[d.mood] || "Check in",
       label: "Log mood",
     },
-    {
+    "builtin:note": {
+      key: "builtin:note",
       type: "note",
       on: !!d.note?.trim(),
       progress: d.note?.trim() ? 1 : 0,
       action: "note",
+      editDo: "manageHabits",
+      editId: "note",
+      editLabel: "Configure Journal tracker",
       info: d.note?.trim() ? "Written" : "One line",
       label: "Write a note",
     },
-  ].map((b) => ({
-    ...b,
-    title: builtins[b.type][0],
-    icon: builtins[b.type][1],
-  }));
-  const habits = state.habits.map((h) => {
-    const on = h.days.includes(day),
-      n = streak(h.days, day).count;
-    return {
+  };
+  for (const [k, b] of Object.entries(builtinMap)) {
+    b.title = builtins[b.type][0];
+    b.icon = builtins[b.type][1];
+    b.id = b.id || "";
+    builtinMap[k] = b;
+  }
+
+  const habitMap = {};
+  for (const h of state.habits) {
+    const on = h.days.includes(targetDay),
+      n = streak(h.days, targetDay).count;
+    habitMap[`habit:${h.id}`] = {
+      key: `habit:${h.id}`,
       type: "habit",
       title: h.title,
-      icon: habitMeta(h.title, h.icon).icon,
+      icon: habitMeta(h.title, h.icon, h.color).icon,
+      color: h.color || "",
       id: h.id,
       action: "log",
+      editDo: "habit",
+      editId: h.id,
+      editLabel: "Edit " + h.title,
       label: (on ? "Undo " : "Log ") + h.title,
       info: on ? "Done" : n ? n + " day streak" : "Daily",
       streakCount: n,
       progress: on ? 1 : 0,
       on,
     };
-  });
-  return [
-    entries[0],
-    habits[0],
-    entries[1],
-    habits[1],
-    habits[2],
-    ...entries.slice(2),
-    ...habits.slice(3),
-  ].filter(Boolean);
+  }
+
+  const { ordered } = resolveTrackerLayout(state);
+  return ordered.map((k) => builtinMap[k] || habitMap[k]).filter(Boolean);
 }
 
 function greetingText() {
@@ -820,13 +1027,15 @@ function hero(greet, items) {
       "",
       `aria-pressed="${on ? "true" : "false"}"`,
     );
-  const statusText = isMeadow
-    ? all
-      ? "All flowers in bloom!"
-      : n + " of " + total + " in bloom"
-    : all
-      ? "All lights glowing!"
-      : n + " of " + total + " lights glowing";
+  const statusText = total === 0
+    ? "No active habits shown — Manage"
+    : isMeadow
+      ? all
+        ? "All flowers in bloom!"
+        : n + " of " + total + " in bloom"
+      : all
+        ? "All lights glowing!"
+        : n + " of " + total + " lights glowing";
   return `<section class="hero ${sc} ${light() ? "daylight" : ""} ${view === "today" ? "" : "minihero"}">
   ${
     isMeadow
@@ -888,6 +1097,7 @@ function render() {
     hdr.innerHTML = rail();
   }
   const items = goals();
+  lastLitSnapshot = { day, all: computeStats(items).all };
   const shouldEnter = animateNextView && !reduceMotion.matches;
   animateNextView = false;
   main.innerHTML = `<div class="wrap">${hero(greetingText(), items)}${storage ? "" : "<p>Saving is unavailable. Export your entries before leaving.</p>"}<div class="viewStage ${shouldEnter ? "entering" : ""}">${{ today: dashboard, week: weekView, garden: gardenView, journal: journalView, shelf: shelfView, money: moneyView, vision: visionView, project: projectView, reset: resetView }[view](items)}</div></div>`;
@@ -895,6 +1105,7 @@ function render() {
   initSleep();
   positionLights();
   startScene();
+  startPomoTicker();
   if (view === "week" && weekMode() === "grid") initTimeGrid();
 }
 
@@ -961,13 +1172,16 @@ function syncTodayState(changedKey = null) {
 
   const label = $(".lightsLabel");
   if (label)
-    label.textContent = isMeadow
-      ? all
-        ? "All flowers in bloom!"
-        : `${n} of ${total} in bloom`
-      : all
-        ? "All lights glowing!"
-        : `${n} of ${total} lights glowing`;
+    label.textContent =
+      total === 0
+        ? "No active habits shown — Manage"
+        : isMeadow
+          ? all
+            ? "All flowers in bloom!"
+            : `${n} of ${total} in bloom`
+          : all
+            ? "All lights glowing!"
+            : `${n} of ${total} lights glowing`;
   const streakEl = $('[data-stat="streak"] .statVal');
   if (streakEl) streakEl.textContent = `${days}${days === 1 ? " day" : " days"}`;
   const xpEl = $('[data-stat="xp"] .statVal');
@@ -1012,6 +1226,7 @@ function syncTodayState(changedKey = null) {
         if (j) j.classList.toggle("on", a.on);
         const sm = $(".tip small", h);
         if (sm) sm.textContent = a.info;
+        pendant.style.setProperty("--hue", a.color || colors[i % 8]);
       }
     }
     const slot = $(`.meadowSlot[data-idx="${i}"]`);
@@ -1027,21 +1242,26 @@ function syncTodayState(changedKey = null) {
         if (svg) svg.classList.toggle("bloomed", a.on);
         const sm = $(".tip small", plant);
         if (sm) sm.textContent = a.info;
+        slot.style.setProperty("--hue", a.color || colors[i % 8]);
         if (!wasBloomed && a.on) sparklePlant(plant);
       }
     }
-    if (minis[i]) minis[i].classList.toggle(isMeadow ? "bloomed" : "on", a.on);
+    if (minis[i]) {
+      minis[i].classList.toggle(isMeadow ? "bloomed" : "on", a.on);
+      minis[i].style.setProperty("--hue", a.color || colors[i % 8]);
+    }
   });
 
   let needIcons = false;
   items.forEach((a, i) => {
-    const tile = $(`.tile[data-idx="${i}"]`);
+    const tile = $(`.tile[data-key="${a.key}"]`) || $(`.tile[data-idx="${i}"]`);
     if (!tile) return;
     const wasOn = tile.classList.contains("marked");
     const prog = a.progress ?? (a.on ? 1 : 0);
     tile.classList.toggle("marked", a.on);
     tile.classList.toggle("partial", prog > 0 && prog < 1);
     tile.style.setProperty("--fill", String(prog));
+    tile.style.setProperty("--hue", a.color || colors[i % 8]);
     tile.setAttribute("aria-pressed", String(a.on));
     tile.setAttribute("aria-label", a.label);
     tile.title = a.label;
@@ -1072,17 +1292,17 @@ function syncTodayState(changedKey = null) {
   });
   if (needIcons) draw();
   if (changedKey) celebrate(changedKey, true);
-  if (all && changedKey && !wasAllLit)
+  if (lastLitSnapshot.day === day && all && changedKey && !lastLitSnapshot.all)
     showCelebration(
       isMeadow ? "Meadow in full bloom" : "All lights glowing",
       isMeadow
         ? "Every flower in your meadow is open today."
         : "Every light on the pond is awake today.",
     );
-  wasAllLit = all;
+  lastLitSnapshot = { day, all };
   return true;
 }
-let wasAllLit = false;
+let lastLitSnapshot = { day: null, all: false };
 
 function showCelebration(title, subtitle) {
   const existing = $("#celebrateOverlay");
@@ -1142,14 +1362,15 @@ function toggleDaylightInPlace(isDay) {
 
 function patchWaterInPlace(before, after) {
   if (view !== "today") return false;
+  const wGoal = waterGoalForDay(day, getDay(), state);
   const sub = $(".water .row p");
-  if (sub) sub.textContent = `${after} of 8 glasses`;
+  if (sub) sub.textContent = `${after} of ${wGoal} glasses`;
   const glassBtn = $(".water .glass");
   if (!glassBtn) return false;
 
   const fluid = $(".fluid", glassBtn);
-  const targetY = 171 - Math.min(after, 8) * 17;
-  const prevY = 171 - Math.min(before, 8) * 17;
+  const targetY = Math.round(171 - Math.min(1, after / wGoal) * 136);
+  const prevY = Math.round(171 - Math.min(1, before / wGoal) * 136);
 
   // Toggle water surface & bubbles cleanly without replacing outer SVG
   const liquidBody = $(".waterSurface", glassBtn);
@@ -1159,7 +1380,7 @@ function patchWaterInPlace(before, after) {
 
   if (liquidBody) liquidBody.style.opacity = after > 0 ? "1" : "0";
   if (bubbles) bubbles.style.opacity = after > 0 ? "1" : "0";
-  if (caustic) caustic.style.opacity = after > 0 ? String(0.28 + Math.min(after, 8) * 0.045) : "0.18";
+  if (caustic) caustic.style.opacity = after > 0 ? String((0.28 + Math.min(1, after / wGoal) * 0.36).toFixed(2)) : "0.18";
 
   if (fluid) {
     fluid.setAttribute("transform", `translate(0,${targetY})`);
@@ -1186,8 +1407,8 @@ function patchWaterInPlace(before, after) {
   }
 
   if (lemon) {
-    const unlocked = after >= 8;
-    const wasUnlocked = before >= 8;
+    const unlocked = after >= wGoal;
+    const wasUnlocked = before >= wGoal;
     lemon.classList.toggle("shown", unlocked);
     if (unlocked && !wasUnlocked && !reduceMotion.matches) {
       lemon.animate(
@@ -1411,26 +1632,34 @@ function moodTagsHtml(tags = []) {
 }
 
 function pomodoroCard(list, d) {
-  const pct = pomo.total > 0 ? ((pomo.total - pomo.seconds) / pomo.total) * 100 : 0;
+  const snap = activePomoSnapshot();
+  const prefs = getTimerPrefs();
+  const pct = snap.total > 0 ? ((snap.total - snap.seconds) / snap.total) * 100 : 0;
   const openTasks = list.filter((t) => !t.done);
   const sessions = d.pomodoros || 0;
-  return `<section class="card pomoCard ${pomo.running ? "isRunning" : ""}">
+  const minsToday = focusMinutesForDay(day, state);
+  const crossDayNote =
+    snap.active && snap.startedDay !== day
+      ? `Running for ${fmt(snap.startedDay)}`
+      : `${sessions} ${sessions === 1 ? "session" : "sessions"} · ${minsToday}m ${day === today() ? "today" : "logged"}`;
+  return `<section class="card pomoCard ${snap.running ? "isRunning" : ""}">
     <div class="row">
-      <div><h2>${icon("timer")}Focus</h2><p>${sessions ? `${sessions} ${sessions === 1 ? "session" : "sessions"} · ${sessions * 25}m today` : "Pomodoro focus timer"}</p></div>
+      <div><h2>${icon("timer")}Focus</h2><p>${sessions || (snap.active && snap.startedDay !== day) ? crossDayNote : "Pomodoro focus timer"}</p></div>
       <div class="inline">
+        ${ic("pomoSettings", "Focus timer settings", "sliders-horizontal", "circle tinted")}
         ${ic("pomoSound", pomo.sound ? "Mute chime" : "Enable chime", "music-2", "circle tinted " + (pomo.sound ? "" : "isMuted"))}
       </div>
     </div>
     <div class="pomoModes" role="tablist" aria-label="Timer mode">
       ${Object.entries(POMO_MODES)
-        .map(([k, [lbl]]) =>
+        .map(([k, lbl]) =>
           btn(
             "pomoMode",
+            `${lbl} (${prefs[k]}m)`,
             lbl,
-            lbl,
-            "pomoTab " + (pomo.mode === k ? "active" : ""),
+            "pomoTab " + (snap.mode === k ? "active" : ""),
             k,
-            `role="tab" aria-selected="${pomo.mode === k}"`,
+            `role="tab" aria-selected="${snap.mode === k}"`,
           ),
         )
         .join("")}
@@ -1441,8 +1670,8 @@ function pomodoroCard(list, d) {
         <circle class="pomoArc" cx="74" cy="74" r="62" fill="none" stroke="var(--accent)" stroke-width="7" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="${(100 - pct).toFixed(2)}" transform="rotate(-90 74 74)"/>
       </svg>
       <div class="pomoCenter">
-        <strong class="pomoClock">${formatClock(pomo.seconds)}</strong>
-        <small>${POMO_MODES[pomo.mode][0]}</small>
+        <strong class="pomoClock">${formatClock(snap.seconds)}</strong>
+        <small>${POMO_MODES[snap.mode]}</small>
       </div>
     </div>
     ${
@@ -1450,20 +1679,21 @@ function pomodoroCard(list, d) {
         ? `<label class="pomoTaskPick"><span class="visually-hidden">Task to focus on</span><select class="glassSelect pomoSelect" data-pomo-task="1"><option value="">Focusing freely…</option>${openTasks
             .map(
               (t) =>
-                `<option value="${esc(t.id)}" ${pomo.taskId === t.id ? "selected" : ""}>${t.priority === "high" ? "★ " : ""}${esc(t.title)}</option>`,
+                `<option value="${esc(t.id)}" ${snap.taskId === t.id ? "selected" : ""}>${t.priority === "high" ? "★ " : ""}${esc(t.title)}</option>`,
             )
             .join("")}</select></label>`
         : ""
     }
     <div class="pomoControls">
       ${ic("pomoReset", "Reset timer", "rotate-ccw", "circle tinted")}
-      ${btn("pomoToggle", pomo.running ? "Pause timer" : "Start focus timer", icon(pomo.running ? "pause" : "play") + (pomo.running ? "Pause" : "Start"), "primary pomoToggleBtn")}
+      ${btn("pomoToggle", snap.running ? "Pause timer" : snap.paused ? "Resume timer" : "Start focus timer", icon(snap.running ? "pause" : "play") + (snap.running ? "Pause" : snap.paused ? "Resume" : "Start"), "primary pomoToggleBtn")}
       ${ic("pomoSkip", "Log session & next", "chevrons-right", "circle tinted")}
     </div>
   </section>`;
 }
 
 function dailyFocusStrip(items, list, current) {
+  const snap = activePomoSnapshot();
   const totalCount = items.length + list.length;
   const doneCount = items.filter((a) => a.on).length + list.filter((t) => t.done).length;
   const pct = totalCount ? Math.round((doneCount / totalCount) * 100) : 0;
@@ -1497,7 +1727,7 @@ function dailyFocusStrip(items, list, current) {
       </div>
     </div>
     <div class="dsQuick">
-      ${btn("pomoToggle", "Toggle focus timer", icon("timer") + `<span class="pomoMiniTime">${pomo.running ? POMO_MODES[pomo.mode][0] + " · " + formatClock(pomo.seconds) : formatClock(pomo.seconds) + " focus"}</span>`, "dsPill")}
+      ${btn("pomoToggle", "Toggle focus timer", icon("timer") + `<span class="pomoMiniTime">${snap.running ? POMO_MODES[snap.mode] + " · " + formatClock(snap.seconds) : snap.paused ? formatClock(snap.seconds) + " paused" : formatClock(snap.seconds) + " focus"}</span>`, "dsPill")}
       ${current ? btn("book", "Update " + current.title, icon("book-open") + `<span>${esc(current.title)} · ${Math.round((current.page / (current.total || 1)) * 100)}%</span>`, "dsPill", current.id) : ""}
     </div>
   </section>`;
@@ -1511,20 +1741,22 @@ function dashboard(items) {
         : list,
     done = list.filter((t) => t.done).length,
     d = getDay(),
+    wGoal = waterGoalForDay(day, d, state),
     current = state.books.find((b) => b.page < b.total);
   const n = items.filter((a) => a.on).length;
   const isMeadow = sceneKind() === "meadow";
+  const waterHidden = (state.trackerConfig?.hidden || []).some((x) => x === "water" || x === "builtin:water");
   return `${dailyFocusStrip(items, list, current)}<div class="board">
- <section class="card tracker"><div class="row"><div><h2>Habits</h2><p>${n === items.length ? "All habits complete" : n + " of " + items.length + " done"}</p></div><div class="inline"><div class="minis ${isMeadow ? "minisMeadow" : ""}" aria-hidden="true">${items
+ <section class="card tracker"><div class="row"><div><h2>Habits</h2><p>${items.length ? (n === items.length ? "All habits complete" : n + " of " + items.length + " done") : "No items on Today · Open Manage"}</p></div><div class="inline"><div class="minis ${isMeadow ? "minisMeadow" : ""}" aria-hidden="true">${items
    .slice(0, 8)
-   .map((a, i) => (isMeadow ? miniBloom(i, a.on, "miniBloom") : jewel(i, a.on)))
+   .map((a, i) => (isMeadow ? miniBloom(i, a.on, "miniBloom", a.color || "") : jewel(i, a.on, a.color || "")))
    .join(
      "",
-   )}</div>${ic("newHabit", "New habit", "plus", "circle tinted")}</div></div>
- <div class="tiles">${items.map((a, i) => { const prog = a.progress ?? (a.on ? 1 : 0); return `<button type="button" data-do="${a.action}" data-id="${esc(a.id)}" aria-label="${esc(a.label)}" aria-pressed="${a.on}" class="tile ${a.on ? "marked" : ""} ${prog > 0 && prog < 1 ? "partial" : ""}" data-idx="${i}" style="--hue:${colors[i % 8]};--fill:${prog}">${isMeadow ? '<span class="tileFill" aria-hidden="true"></span>' : ""}<div class="tileTop"><span class="stamp">${icon(a.on ? "check" : a.icon)}</span><span class="tileStreak" ${a.streakCount > 0 ? "" : "hidden"}>${a.streakCount > 0 ? icon("flame") + `<span>${a.streakCount}</span>` : ""}</span></div><span class="caption">${esc(a.title)}<small>${esc(a.info)}</small></span>${isMeadow ? miniBloom(i, a.on, "tileBloom") : jewel(i, a.on)}</button>`; }).join("")}${btn("newHabit", "Add a habit", icon("plus") + "New habit", "tile another")}</div>
+   )}</div>${btn("manageHabits", "Manage habits & trackers", icon("sliders-horizontal") + "<span>Manage</span>", "soft manageHabitsBtn")}${ic("newHabit", "New habit", "plus", "circle tinted")}</div></div>
+ <div class="tiles">${items.map((a, i) => { const prog = a.progress ?? (a.on ? 1 : 0); const hue = a.color || colors[i % 8]; return `<div class="tileSlot"><button type="button" data-do="${a.action}" data-id="${esc(a.id)}" aria-label="${esc(a.label)}" aria-pressed="${a.on}" class="tile ${a.on ? "marked" : ""} ${prog > 0 && prog < 1 ? "partial" : ""}" data-idx="${i}" data-key="${esc(a.key || "")}" style="--hue:${hue};--fill:${prog}">${isMeadow ? '<span class="tileFill" aria-hidden="true"></span>' : ""}<div class="tileTop"><span class="stamp">${icon(a.on ? "check" : a.icon)}</span><span class="tileStreak" ${a.streakCount > 0 ? "" : "hidden"}>${a.streakCount > 0 ? icon("flame") + `<span>${a.streakCount}</span>` : ""}</span></div><span class="caption">${esc(a.title)}<small>${esc(a.info)}</small></span>${isMeadow ? miniBloom(i, a.on, "tileBloom", hue) : jewel(i, a.on, hue)}</button>${btn(a.editDo, a.editLabel, icon(a.type === "habit" ? "pencil" : "sliders-horizontal"), "tileEdit", a.editId)}</div>`; }).join("")}${btn("newHabit", "Add a habit", icon("plus") + "New habit", "tile another")}</div>
  </section>
- <section class="card water"><div class="row"><div><h2>Drink water</h2><p>${d.water || 0} of 8 glasses</p></div>${icon("droplets")}</div>
- <div class="well">${glass(d.water || 0)}</div>
+ <section class="card water ${waterHidden ? "isDimmed" : ""}"><div class="row"><div><h2>Drink water</h2><p>${d.water || 0} of ${wGoal} glasses</p></div>${ic("manageHabits", "Set daily water goal", "sliders-horizontal", "circle tinted", "water")}</div>
+ <div class="well">${glass(d.water || 0, wGoal)}</div>
  <div class="pourrow">${ic("less", "Remove a glass", "minus", "circle tinted")}${btn("pour", "Add one glass", icon("plus") + " Pour a glass", "pour")}</div></section>
  <section class="card tasks">${heading("list-checks", "Priority & tasks", `<div class="inline"><div class="miniTabs" role="tablist" aria-label="Task filter">${btn("taskFilter", "All tasks", "All", "miniTab " + (taskFilter === "all" ? "active" : ""), "all")}${btn("taskFilter", "Priority tasks", "Priority", "miniTab " + (taskFilter === "priority" ? "active" : ""), "priority")}</div>${ic("newTask", "New task", "plus", "circle tinted")}</div>`)}
  <div class="tasklist">${shownList.map((t) => taskRow(t)).join("") || `<p>${taskFilter === "priority" ? "No prioritized tasks yet — tap any dot or add a top priority." : "A little room to plan your day."}</p>`}</div>
@@ -1549,8 +1781,10 @@ function dashboard(items) {
  </div>`;
 }
 
-function glass(n) {
-  const y = 171 - Math.min(n, 8) * 17;
+function glass(n, waterGoal = 8) {
+  const goal = Math.max(1, Number(waterGoal) || 8);
+  const ratio = Math.min(1, n / goal);
+  const y = Math.round(171 - ratio * 136);
   return btn(
     "pour",
     "Tap glass to fill",
@@ -1568,7 +1802,7 @@ function glass(n) {
  </g>
  <path class="pourStream" d="M112 24 Q109 102 106 200" fill="none" stroke="url(#streamGrad)" stroke-width="5.2" stroke-linecap="round"/>
  <g transform="translate(0 30)">
- <ellipse class="waterCaustic" cx="100" cy="197" rx="62" ry="9" fill="#9ed8ff" opacity="${n ? (0.28 + Math.min(n, 8) * 0.045).toFixed(2) : "0.18"}" style="filter:blur(6px)"/>
+ <ellipse class="waterCaustic" cx="100" cy="197" rx="62" ry="9" fill="#9ed8ff" opacity="${n ? (0.28 + ratio * 0.36).toFixed(2) : "0.18"}" style="filter:blur(6px)"/>
  <path class="glassWall" d="M29 21L45 187Q45 203 155 192L171 21" stroke="#dbebff94" fill="url(#crystal)" stroke-width="1.5"/>
  <ellipse class="glassWall" cx="100" cy="190" rx="54" ry="7" stroke="#ddf5ff96" fill="#cceaff58"/>
  <g clip-path="url(#cup)" transform="translate(0 -30)"><g transform="translate(0 30)"><g class="fluid" transform="translate(0,${y})">
@@ -1579,7 +1813,7 @@ function glass(n) {
  <ellipse class="glassRim" cx="100" cy="20" rx="71" ry="7" stroke="#ffffffcc" stroke-width="2" fill="#def3ff22"/>
  <path d="M42 36L55 169" stroke="#ffffff8a" stroke-width="3.5" stroke-linecap="round"/>
  ${Array.from({ length: 8 }, (_, i) => `<path class="glassTick" d="M${153 - 1.65 * i} ${36 + 17 * i}h-9" stroke="white" opacity=".58" stroke-width="1.7"/>`).join("")}
- <g class="lemonSlice ${n >= 8 ? "shown" : ""}" transform="translate(158 27)"><circle r="24" fill="#ffcc40" stroke="#fffac5" stroke-width="4"/>${Array.from({ length: 8 }, (_, i) => `<path d="M0 0L0 22" stroke="#fff9d9" stroke-width="2" transform="rotate(${45 * i})"/>`).join("")}</g></g></svg>`,
+ <g class="lemonSlice ${n >= goal ? "shown" : ""}" transform="translate(158 27)"><circle r="24" fill="#ffcc40" stroke="#fffac5" stroke-width="4"/>${Array.from({ length: 8 }, (_, i) => `<path d="M0 0L0 22" stroke="#fff9d9" stroke-width="2" transform="rotate(${45 * i})"/>`).join("")}</g></g></svg>`,
     "glass",
   );
 }
@@ -2151,30 +2385,44 @@ main.ondrop = (e) => {
 };
 
 function gardenView() {
-  return `<div class="row topbar"><p>Every seven check-ins earn a rest day for that habit. Rest days cover missed days automatically.</p>${btn("newHabit", "New habit", icon("plus") + "New habit", "primary")}</div><div class="grid">${state.habits
+  const activeHabits = state.habits.filter((h) => !h.hidden && !h.archived);
+  const hiddenHabits = state.habits.filter((h) => h.hidden || h.archived);
+  const curToday = today();
+  return `<div class="row topbar"><p>Every seven check-ins earn a rest day for that habit. Rest days cover missed days automatically.</p><div class="inline">${btn("manageHabits", "Manage order and daily trackers", icon("sliders-horizontal") + "Manage & trackers", "soft")}${btn("newHabit", "New habit", icon("plus") + "New habit", "primary")}</div></div><div class="grid">${activeHabits
     .map((h) => {
       const s = streak(h.days, day);
       const tended = h.days.includes(day);
-      return `<section class="card centered garden ${tended ? "isTended" : ""}"><div class="row"><h2>${esc(h.title)}</h2>${ic("habit", "Edit habit", "pencil", "circle", h.id)}</div>${habitEmblem(h.title, h.icon, tended)}<p>${s.count} in a row · ${s.bank} rest days · ${s.total} total</p><div class="minical">${Array.from(
+      return `<section class="card centered garden ${tended ? "isTended" : ""}"><div class="row"><h2>${esc(h.title)}</h2><div class="inline">${ic("toggleHideTracker", "Hide from Today", "eye-off", "circle", `habit:${h.id}`)}${ic("habit", "Edit habit", "pencil", "circle", h.id)}</div></div>${habitEmblem(h.title, h.icon, tended, h.color || "")}<p>${s.count} in a row · ${s.bank} rest days · ${s.total} total</p><div class="minical">${Array.from(
         { length: 7 },
         (_, i) => {
           const d = add(day, i - 6);
+          const isFuture = d > curToday;
           return btn(
             "past",
-            fmt(d),
+            isFuture ? `${fmt(d)} · Future day` : fmt(d),
             fmt(d, { weekday: "narrow" }) +
               "<span>" +
               (h.days.includes(d) ? icon("check") : date(d).getDate()) +
               "</span>",
-            "mini " + (h.days.includes(d) ? "isdone" : ""),
+            "mini " + (h.days.includes(d) ? "isdone" : "") + (isFuture ? " isFuture" : ""),
             h.id + "|" + d,
+            isFuture ? 'aria-disabled="true"' : "",
           );
         },
       ).join(
         "",
       )}</div>${btn("log", "Toggle " + h.title, tended ? icon("check") + "Tended today" : "Tend this habit", tended ? "soft tendedBtn" : "soft", h.id)}</section>`;
     })
-    .join("")}</div>`;
+    .join("") || `<section class="card full emptyCard"><h2>No visible habits</h2><p>Create a habit or restore a hidden one in Manage & trackers.</p>${btn("manageHabits", "Manage habits", "Open Manage", "soft")}</section>`}</div>${
+      hiddenHabits.length
+        ? `<section class="card full hiddenHabitsCard"><div class="row"><div><h2>Hidden / archived habits</h2><p>Check-in streaks and history are safely preserved while hidden from Today.</p></div>${btn("manageHabits", "Manage all habits & trackers", "Manage", "soft")}</div><div class="hiddenHabitList">${hiddenHabits
+            .map(
+              (h) =>
+                `<div class="hiddenHabitRow"><span>${esc(h.title)} · ${streak(h.days, day).total} check-ins</span><div class="inline">${btn("toggleHideTracker", "Restore " + h.title, "Restore", "soft", `habit:${h.id}`)}${btn("habit", "Edit " + h.title, "Edit", "soft", h.id)}</div></div>`,
+            )
+            .join("")}</div></section>`
+        : ""
+    }`;
 }
 
 function journalView() {
@@ -2782,7 +3030,13 @@ function projectView() {
 
 main.addEventListener("change", (e) => {
   if (e.target.matches("[data-pomo-task]")) {
-    pomo.taskId = e.target.value;
+    const val = e.target.value;
+    pomoIdleTaskId = val;
+    if (state.pomoSession) {
+      mutateState("Link focus task", (draft) => {
+        if (draft.pomoSession) draft.pomoSession.taskId = val;
+      });
+    }
   }
 });
 
@@ -2838,6 +3092,7 @@ function capture(e) {
     mutateState("Water capture", (draft) => {
       const dd = (draft.days[targetDay] ??= {});
       dd.water = Math.min(99, (dd.water || 0) + delta);
+      if (dd.waterGoal == null) dd.waterGoal = waterGoalForDay(targetDay, dd, draft);
     });
     modal.close();
     if (!patchWaterInPlace(before, after)) {
@@ -2991,9 +3246,15 @@ function quickScheduleModal(task) {
 
 function editHabit(h = {}) {
   const curIcon = h.icon || "auto";
+  const curColor = h.color || "";
+  const isShown = !h.hidden && !h.archived;
+  const colorChoices = [
+    ["", "Auto"],
+    ...colors.map((hex, i) => [hex, "Color " + (i + 1)]),
+  ];
   open(
     h.id ? "Edit habit" : "New habit",
-    `<div class="emblemPreviewWrap" id="habitEmblemPreview">${habitEmblem(h.title || "New habit", curIcon, true)}<span class="emblemTag" id="habitEmblemTag">${esc(habitMeta(h.title || "New habit", curIcon).tag)} emblem</span></div>` +
+    `<div class="emblemPreviewWrap" id="habitEmblemPreview">${habitEmblem(h.title || "New habit", curIcon, true, curColor)}<span class="emblemTag" id="habitEmblemTag">${esc(habitMeta(h.title || "New habit", curIcon, curColor).tag)} emblem</span></div>` +
       field("Habit name", "title", h.title, "text", 'required maxlength="36" id="habitTitleInput"') +
       `<div class="iconPickerLabel">Emblem style</div><div class="iconPicker" role="radiogroup" aria-label="Habit emblem">` +
       PICKABLE_ICONS.map(
@@ -3001,29 +3262,171 @@ function editHabit(h = {}) {
           `<label class="iconOpt"><input type="radio" name="icon" value="${val}" ${curIcon === val ? "checked" : ""}><span>${icon(icName)}<small>${lbl}</small></span></label>`,
       ).join("") +
       `</div>` +
+      `<div class="iconPickerLabel">Glow color</div><div class="colorPicker" role="radiogroup" aria-label="Habit glow color">` +
+      colorChoices
+        .map(
+          ([val, lbl]) =>
+            `<label class="colorOpt"><input type="radio" name="color" value="${esc(val)}" ${curColor === val ? "checked" : ""}><span class="colorSwatch ${val ? "" : "isAuto"}" style="${val ? `--sw:${val}` : ""}" title="${lbl}">${val ? "" : "Auto"}</span></label>`,
+        )
+        .join("") +
+      `</div>` +
+      `<label class="checkRow"><input type="checkbox" name="showToday" value="1" ${isShown ? "checked" : ""}><span>Show on Today dashboard (history stays saved if unchecked)</span></label>` +
       submit("Save habit", h.id ? "deleteHabits" : "", h.id),
-    (v) =>
-      put("habits", h, {
-        title: v.title,
+    (v) => {
+      const payload = {
+        title: String(v.title || "").trim() || "Habit",
         icon: v.icon === "auto" ? "" : v.icon,
-        flower: h.flower ?? (Math.abs(strHash(v.title)) % 3),
-        days: h.days || [],
-      }),
+        color: String(v.color || "").trim(),
+        hidden: v.showToday !== "1",
+        archived: false,
+        days: Array.isArray(h.days) ? [...h.days] : [],
+      };
+      if ([0, 1, 2].includes(h.flower)) payload.flower = h.flower;
+      put("habits", h, payload);
+    },
   );
   const updatePreview = () => {
     const titleVal = $("#habitTitleInput")?.value || "New habit";
     const chosen = $('dialog input[name="icon"]:checked')?.value || "auto";
+    const chosenCol = $('dialog input[name="color"]:checked')?.value || "";
     const wrap = $("#habitEmblemPreview");
     if (wrap) {
       wrap.innerHTML =
-        habitEmblem(titleVal, chosen, true) +
-        `<span class="emblemTag" id="habitEmblemTag">${esc(habitMeta(titleVal, chosen).tag)} emblem</span>`;
+        habitEmblem(titleVal, chosen, true, chosenCol) +
+        `<span class="emblemTag" id="habitEmblemTag">${esc(habitMeta(titleVal, chosen, chosenCol).tag)} emblem</span>`;
       draw();
     }
   };
   $("#habitTitleInput")?.addEventListener("input", updatePreview);
-  modal.querySelectorAll('input[name="icon"]').forEach((r) =>
+  modal.querySelectorAll('input[name="icon"], input[name="color"]').forEach((r) =>
     r.addEventListener("change", updatePreview),
+  );
+}
+
+function trackerItemLabel(itemKey) {
+  if (itemKey.startsWith("builtin:")) {
+    const t = itemKey.slice(8);
+    return {
+      title: builtins[t]?.[0] || t,
+      iconName: builtins[t]?.[1] || "sparkles",
+      kind: "Built-in",
+      habit: null,
+      builtin: t,
+    };
+  }
+  const hid = itemKey.slice(6);
+  const h = state.habits.find((x) => x.id === hid);
+  if (!h) return null;
+  return {
+    title: h.title,
+    iconName: habitMeta(h.title, h.icon, h.color).icon,
+    color: h.color || "",
+    kind: "Custom",
+    habit: h,
+    builtin: "",
+  };
+}
+
+function manageHabits(focusTarget = "") {
+  const { ordered, hiddenKeys, waterGoal } = resolveTrackerLayout(state);
+  const activeRows = ordered
+    .map((k, idx) => {
+      const meta = trackerItemLabel(k);
+      if (!meta) return "";
+      const isSceneLight = idx < 8;
+      return `<div class="manageRow" data-mkey="${esc(k)}">
+        <div class="manageMeta">
+          <span class="managePos ${isSceneLight ? "isScene" : ""}">${idx + 1}</span>
+          <span class="manageIcon" style="${meta.color ? `--ehue:${meta.color}` : ""}">${icon(meta.iconName)}</span>
+          <div><strong>${esc(meta.title)}</strong><small>${meta.kind} · ${isSceneLight ? "Shown in Today + Scene lights" : "Shown on Today (#9+)"}</small></div>
+        </div>
+        <div class="manageBtns">
+          ${ic("moveTrackerItem", "Move " + meta.title + " up", "arrow-up", "circle tinted", `${k}|-1`, idx === 0 ? "disabled" : "")}
+          ${ic("moveTrackerItem", "Move " + meta.title + " down", "arrow-down", "circle tinted", `${k}|1`, idx === ordered.length - 1 ? "disabled" : "")}
+          ${meta.habit ? ic("habit", "Edit " + meta.title, "pencil", "circle tinted", meta.habit.id) : ""}
+          ${ic("toggleHideTracker", "Hide " + meta.title + " from Today", "eye-off", "circle tinted", k)}
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  const hiddenRows = hiddenKeys
+    .map((k) => {
+      const meta = trackerItemLabel(k);
+      if (!meta) return "";
+      return `<div class="manageRow isHidden">
+        <div class="manageMeta">
+          <span class="manageIcon">${icon(meta.iconName)}</span>
+          <div><strong>${esc(meta.title)}</strong><small>${meta.kind} · Hidden from Today</small></div>
+        </div>
+        <div class="manageBtns">
+          ${btn("toggleHideTracker", "Show " + meta.title + " on Today", "Show", "soft", k)}
+          ${meta.habit ? ic("deleteHabits", "Delete " + meta.title, "trash-2", "circle danger", meta.habit.id) : ""}
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  open(
+    "Manage habits & trackers",
+    `<p class="manageNote">The first 8 visible items power the floating pond lights or meadow flowers. Reordering or hiding never erases your streaks.</p>
+     <div class="waterGoalBox ${focusTarget === "water" ? "isHighlighted" : ""}">
+       <label>Daily water goal (glasses · 1–24)
+         <div class="inline">
+           <input id="waterGoalInput" type="number" min="1" max="24" value="${waterGoal}" required>
+           ${btn("saveWaterGoal", "Save daily water goal", "Update goal", "soft")}
+         </div>
+       </label>
+       <small>Updating this applies from today onward; previously logged days keep their historical goal.</small>
+     </div>
+     <div class="manageSectionHead"><h3>Visible on Today</h3>${btn("newHabit", "Add new habit", icon("plus") + "New habit", "soft")}</div>
+     <div class="manageList">${activeRows || '<p class="emptyNote">No visible habits or trackers. Restore one below or create a habit.</p>'}</div>
+     ${hiddenRows ? `<div class="manageSectionHead"><h3>Hidden from Today</h3></div><div class="manageList">${hiddenRows}</div>` : ""}
+     <div class="actions">${btn("close", "Done", "Done", "primary")}</div>`,
+  );
+}
+
+function pomoSettings() {
+  const prefs = getTimerPrefs();
+  const snap = activePomoSnapshot();
+  open(
+    "Focus timer settings",
+    `${snap.active ? '<p class="manageNote">A timer session is active — saving updated durations will apply cleanly to your next session without resetting this one.</p>' : ""}
+    <div class="presetRow" role="group" aria-label="Timer presets">
+      ${btn("applyTimerPreset", "Classic 25m focus, 5m short, 15m long", "Classic 25 / 5 / 15", "soft", "25|5|15")}
+      ${btn("applyTimerPreset", "Deep work 50m focus, 10m short, 20m long", "Deep 50 / 10 / 20", "soft", "50|10|20")}
+      ${btn("applyTimerPreset", "Reset to defaults", "Reset defaults", "textbutton", "25|5|15")}
+    </div>
+    <div class="pair">
+      ${field("Focus (min)", "focus", prefs.focus, "number", 'id="pomoFocusInput" required min="1" max="180"')}
+      ${field("Short break (min)", "short", prefs.short, "number", 'id="pomoShortInput" required min="1" max="60"')}
+    </div>
+    ${field("Long break (min)", "long", prefs.long, "number", 'id="pomoLongInput" required min="1" max="90"')}
+    ${submit("Save durations")}`,
+    async (v) => {
+      const nextPrefs = {
+        ...getTimerPrefs(),
+        focus: Math.max(1, Math.min(180, Math.round(Number(v.focus) || 25))),
+        short: Math.max(1, Math.min(60, Math.round(Number(v.short) || 5))),
+        long: Math.max(1, Math.min(90, Math.round(Number(v.long) || 15))),
+      };
+      const prevPrefs = { ...getTimerPrefs() };
+      pushScopedUndo("Focus timer settings", (draft) => {
+        draft.timerPrefs = prevPrefs;
+      });
+      await mutateState("Focus timer settings", (draft) => {
+        draft.timerPrefs = nextPrefs;
+      });
+      modal.close();
+      if (view === "today") render();
+      else syncPomoUI();
+      notify(
+        snap.active
+          ? "Saved · Applies cleanly on your next session"
+          : `Saved (${nextPrefs.focus}/${nextPrefs.short}/${nextPrefs.long}m)`,
+        { undo: true },
+      );
+    },
   );
 }
 
@@ -3261,12 +3664,34 @@ function mandalaSvg() {
 
 function breathe() {
   const quoteText = (state.breathQuote ?? "").trim();
+  let chosenMin = getTimerPrefs().breathMinutes || 1;
+  let totalSec = chosenMin * 60;
+  let startMs = Date.now();
+  let rafId = 0;
+  let completed = false;
+  const startedDay = today();
+
+  const renderDurPills = () =>
+    [1, 2, 5]
+      .map((m) =>
+        btn(
+          "breatheDur",
+          `${m} minute session`,
+          `${m}m`,
+          `chipBtn ${chosenMin === m ? "active" : ""}`,
+          String(m),
+        ),
+      )
+      .join("") +
+    `<label class="breatheCustomLbl" title="Custom minutes (1–15)"><input id="breatheCustomMin" type="number" min="1" max="15" value="${chosenMin}" aria-label="Custom breathing minutes"><span>min</span></label>`;
+
   open(
-    "One quiet minute",
+    "Breathing space",
     `<div class="centered breatheView">
-      <div class="mandalaStage inhale" id="mandalaStage">${mandalaSvg()}</div>
+      <div class="breatheDurs" id="breatheDurs" role="group" aria-label="Session duration">${renderDurPills()}</div>
+      <div class="mandalaStage ${reduceMotion.matches ? "" : "inhale"}" id="mandalaStage">${mandalaSvg()}</div>
       <h2 id="cue" class="breatheCue">Breathe in</h2>
-      <p id="left" class="breatheLeft">60 seconds</p>
+      <p id="left" class="breatheLeft">${totalSec} seconds</p>
       <div class="breathQuoteBox" id="breathQuoteBox">
         <blockquote class="breathQuoteText" id="breathQuoteDisplay">${quoteText ? `“${esc(quoteText)}”` : `“${DEFAULT_BREATH_QUOTE}”`}</blockquote>
         ${btn("editBreathQuote", quoteText ? "Edit your breathing quote" : "Add your own quote", icon("pen-line") + (quoteText ? "Edit quote" : "Add your quote"), "textbutton quoteEditBtn")}
@@ -3286,42 +3711,116 @@ function breathe() {
       }
     },
   );
-  const start = Date.now(),
-    d = getDay();
-  clearInterval(breatheTimer);
-  const updateBreathe = () => {
-    const elapsedSec = (Date.now() - start) / 1000;
-    const n = Math.floor(elapsedSec);
-    if (n >= 60) {
-      clearInterval(breatheTimer);
-      const targetDay = day;
-      pushScopedUndo("Breathing minute", (draft) => {
-        const dd = (draft.days[targetDay] ??= {});
-        if ((dd.breath || 0) <= 1) delete dd.breath;
-        else dd.breath = dd.breath - 1;
+
+  const stopLoop = () => {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+  };
+
+  const applyDuration = async (mins) => {
+    const clean = Math.max(1, Math.min(15, Math.round(Number(mins) || 1)));
+    chosenMin = clean;
+    totalSec = clean * 60;
+    startMs = Date.now();
+    const dursEl = $("#breatheDurs");
+    if (dursEl) dursEl.innerHTML = renderDurPills();
+    await mutateState("Breathing duration", (draft) => {
+      draft.timerPrefs = { ...getTimerPrefs(), breathMinutes: clean };
+    });
+    updateVisual();
+  };
+
+  const updateVisual = async () => {
+    if (completed || !modal.open) {
+      stopLoop();
+      return;
+    }
+    const elapsedSec = (Date.now() - startMs) / 1000;
+    if (elapsedSec >= totalSec) {
+      completed = true;
+      stopLoop();
+      const logMins = chosenMin;
+      pushScopedUndo("Breathing session", (draft) => {
+        const dd = (draft.days[startedDay] ??= {});
+        if ((dd.breath || 0) <= logMins) delete dd.breath;
+        else dd.breath = dd.breath - logMins;
       });
-      mutateState("Breathing minute", (draft) => {
-        const dd = (draft.days[targetDay] ??= {});
-        dd.breath = (dd.breath || 0) + 1;
+      await mutateState("Breathing session", (draft) => {
+        const dd = (draft.days[startedDay] ??= {});
+        dd.breath = (dd.breath || 0) + logMins;
       });
-      return finish("One minute logged", { undo: true });
+      finish(`${logMins} mindful ${logMins === 1 ? "minute" : "minutes"} logged`, { undo: true });
+      return;
     }
     const phase = elapsedSec % 10;
     const inhaling = phase < 4;
     const stage = $("#mandalaStage");
-    if (stage) {
+    if (stage && !reduceMotion.matches) {
       stage.classList.toggle("inhale", inhaling);
       stage.classList.toggle("exhale", !inhaling);
     }
     const ring = $("#breathRing");
-    if (ring) ring.setAttribute("stroke-dashoffset", String(Math.max(0, 60 - elapsedSec).toFixed(2)));
+    if (ring) {
+      const remFrac = Math.max(0, 1 - elapsedSec / totalSec);
+      ring.setAttribute("stroke-dashoffset", String((remFrac * 60).toFixed(3)));
+    }
     const cue = $("#cue");
     if (cue) cue.textContent = inhaling ? "Breathe in" : "Breathe out";
     const left = $("#left");
-    if (left) left.textContent = 60 - n + " seconds";
+    if (left) {
+      const remSec = Math.max(0, Math.ceil(totalSec - elapsedSec));
+      left.textContent =
+        remSec >= 60
+          ? `${Math.floor(remSec / 60)}m ${String(remSec % 60).padStart(2, "0")}s`
+          : `${remSec} seconds`;
+    }
   };
-  updateBreathe();
-  breatheTimer = setInterval(updateBreathe, 180);
+
+  const loop = () => {
+    rafId = 0;
+    if (!modal.open || completed || document.visibilityState !== "visible") return;
+    updateVisual();
+    if (!completed && modal.open) {
+      rafId = requestAnimationFrame(loop);
+    }
+  };
+
+  const onVis = () => {
+    if (!modal.open || completed) {
+      document.removeEventListener("visibilitychange", onVis);
+      stopLoop();
+      return;
+    }
+    if (document.visibilityState === "visible") {
+      updateVisual();
+      if (!completed && !rafId) rafId = requestAnimationFrame(loop);
+    } else {
+      stopLoop();
+    }
+  };
+  document.addEventListener("visibilitychange", onVis);
+
+  const prevClose = modal.onclose;
+  modal.onclose = () => {
+    stopLoop();
+    document.removeEventListener("visibilitychange", onVis);
+    modal.onclose = prevClose;
+    prevClose?.();
+  };
+
+  const dursBox = $("#breatheDurs");
+  dursBox?.addEventListener("click", (e) => {
+    const b = e.target.closest('[data-do="breatheDur"]');
+    if (b) applyDuration(b.dataset.id);
+  });
+  dursBox?.addEventListener("change", (e) => {
+    if (e.target.id === "breatheCustomMin") applyDuration(e.target.value);
+  });
+
+  updateVisual();
+  if (document.visibilityState === "visible") {
+    rafId = requestAnimationFrame(loop);
+  }
 }
 
 async function settings() {
@@ -3463,7 +3962,7 @@ function navigate(a) {
   window.scrollTo(0, 0);
 }
 
-document.addEventListener("click", (e) => {
+document.addEventListener("click", async (e) => {
   if (
     main.dataset.suppressClick &&
     Date.now() < Number(main.dataset.suppressClick)
@@ -3992,32 +4491,153 @@ document.addEventListener("click", (e) => {
       window.scrollTo(0, pos);
       return;
     }
+    case "manageHabits":
+      return manageHabits(id);
+    case "saveWaterGoal": {
+      const inp = $("#waterGoalInput");
+      const nextGoal = Math.max(1, Math.min(24, Math.round(Number(inp?.value) || 8)));
+      const curToday = today();
+      const prevCfg = structuredClone(normalizeTrackerConfig(state.trackerConfig));
+      const prevTodayGoal = state.days[curToday]?.waterGoal;
+      const stampedDays = [];
+      pushScopedUndo("Water goal", (draft) => {
+        draft.trackerConfig = prevCfg;
+        for (const [k, oldG] of stampedDays) {
+          if (draft.days[k]) {
+            if (oldG == null) delete draft.days[k].waterGoal;
+            else draft.days[k].waterGoal = oldG;
+          }
+        }
+        if (draft.days[curToday]) {
+          if (prevTodayGoal == null) delete draft.days[curToday].waterGoal;
+          else draft.days[curToday].waterGoal = prevTodayGoal;
+        }
+      });
+      await mutateState("Water goal", (draft) => {
+        const cfg = normalizeTrackerConfig(draft.trackerConfig);
+        const oldGoal = cfg.waterGoal;
+        for (const [k, rec] of Object.entries(draft.days)) {
+          if (k < curToday && rec && rec.water != null && rec.waterGoal == null) {
+            stampedDays.push([k, undefined]);
+            rec.waterGoal = oldGoal;
+          }
+        }
+        if (draft.days[curToday] && draft.days[curToday].water != null) {
+          draft.days[curToday].waterGoal = nextGoal;
+        }
+        cfg.waterGoal = nextGoal;
+        draft.trackerConfig = cfg;
+      });
+      render();
+      manageHabits("water");
+      notify(`Daily water goal · ${nextGoal} glasses`, { undo: true });
+      return;
+    }
+    case "moveTrackerItem": {
+      const splitAt = id.lastIndexOf("|");
+      const itemKey = id.slice(0, splitAt);
+      const dir = Number(id.slice(splitAt + 1));
+      const { ordered } = resolveTrackerLayout(state);
+      const idx = ordered.indexOf(itemKey);
+      const dest = idx + dir;
+      if (idx < 0 || dest < 0 || dest >= ordered.length) return;
+      const prevOrder = [...ordered];
+      const nextOrder = [...ordered];
+      [nextOrder[idx], nextOrder[dest]] = [nextOrder[dest], nextOrder[idx]];
+      pushScopedUndo("Reorder habits", (draft) => {
+        const cfg = normalizeTrackerConfig(draft.trackerConfig);
+        cfg.order = prevOrder;
+        draft.trackerConfig = cfg;
+      });
+      await mutateState("Reorder habits", (draft) => {
+        const cfg = normalizeTrackerConfig(draft.trackerConfig);
+        cfg.order = nextOrder;
+        draft.trackerConfig = cfg;
+      });
+      render();
+      manageHabits();
+      return;
+    }
+    case "toggleHideTracker": {
+      if (id.startsWith("habit:")) {
+        const hid = id.slice(6);
+        const h = state.habits.find((x) => x.id === hid);
+        if (!h) return;
+        const wasHidden = !!(h.hidden || h.archived);
+        pushScopedUndo((wasHidden ? "Show " : "Hide ") + h.title, (draft) => {
+          const hx = draft.habits.find((x) => x.id === hid);
+          if (hx) {
+            hx.hidden = wasHidden;
+            hx.archived = false;
+          }
+        });
+        await mutateState((wasHidden ? "Show " : "Hide ") + h.title, (draft) => {
+          const hx = draft.habits.find((x) => x.id === hid);
+          if (!hx) return false;
+          hx.hidden = !wasHidden;
+          hx.archived = false;
+        });
+        render();
+        if (modal.open) manageHabits();
+        notify(wasHidden ? `${h.title} shown on Today` : `${h.title} hidden (streak saved)`, { undo: true });
+        return;
+      }
+      if (id.startsWith("builtin:")) {
+        const bType = id.slice(8);
+        const bTitle = builtins[bType]?.[0] || bType;
+        const prevHidden = [...normalizeTrackerConfig(state.trackerConfig).hidden];
+        const isCurrentlyHidden = prevHidden.includes(id) || prevHidden.includes(bType);
+        const nextHidden = isCurrentlyHidden
+          ? prevHidden.filter((x) => x !== id && x !== bType)
+          : [...prevHidden, id];
+        pushScopedUndo((isCurrentlyHidden ? "Show " : "Hide ") + bTitle, (draft) => {
+          const cfg = normalizeTrackerConfig(draft.trackerConfig);
+          cfg.hidden = prevHidden;
+          draft.trackerConfig = cfg;
+        });
+        await mutateState((isCurrentlyHidden ? "Show " : "Hide ") + bTitle, (draft) => {
+          const cfg = normalizeTrackerConfig(draft.trackerConfig);
+          cfg.hidden = nextHidden;
+          draft.trackerConfig = cfg;
+        });
+        render();
+        if (modal.open) manageHabits();
+        notify(isCurrentlyHidden ? `${bTitle} shown on Today` : `${bTitle} hidden from Today`, { undo: true });
+        return;
+      }
+      return;
+    }
     case "pour":
     case "less": {
       const targetDay = day;
       const delta = a === "pour" ? 1 : -1;
-      const before = getDay().water || 0;
+      const curRec = state.days[targetDay] || {};
+      const wGoal = waterGoalForDay(targetDay, curRec, state);
+      const before = curRec.water || 0;
       const after = Math.min(99, Math.max(0, before + delta));
       if (after === before) return;
       const applied = after - before;
+      const hadExplicitGoal = curRec.waterGoal != null;
       pushScopedUndo(a === "pour" ? "Pour glass" : "Remove glass", (draft) => {
         const dd = (draft.days[targetDay] ??= {});
         dd.water = Math.max(0, Math.min(99, (dd.water || 0) - applied));
+        if (!hadExplicitGoal) delete dd.waterGoal;
       });
       mutateState(a === "pour" ? "Pour glass" : "Remove glass", (draft) => {
         const dd = (draft.days[targetDay] ??= {});
         dd.water = Math.min(99, Math.max(0, (dd.water || 0) + delta));
+        if (dd.waterGoal == null) dd.waterGoal = waterGoalForDay(targetDay, dd, draft);
       });
       if (patchWaterInPlace(before, after)) {
         notify(
-          after === 8 && before < 8
-            ? "8 glasses reached · Lemon unlocked!"
-            : `Water · ${after} / 8 glasses`,
+          after >= wGoal && before < wGoal
+            ? `${wGoal} glasses reached · Lemon unlocked!`
+            : `Water · ${after} / ${wGoal} glasses`,
           { undo: true },
         );
         return;
       }
-      finish(`Water · ${after} / 8 glasses`, { undo: true });
+      finish(`Water · ${after} / ${wGoal} glasses`, { undo: true });
       return;
     }
     case "mood": {
@@ -4165,18 +4785,24 @@ document.addEventListener("click", (e) => {
     case "pomoMode":
       return setPomoMode(id);
     case "pomoReset":
-      clearInterval(pomo.timer);
-      pomo.timer = 0;
-      pomo.running = false;
-      pomo.seconds = pomo.total;
-      syncPomoUI();
-      return;
+      return resetPomo();
     case "pomoSkip":
       return completePomoSession(true);
+    case "pomoSettings":
+      return pomoSettings();
+    case "applyTimerPreset": {
+      const [f, s, l] = id.split("|");
+      if ($("#pomoFocusInput")) $("#pomoFocusInput").value = f;
+      if ($("#pomoShortInput")) $("#pomoShortInput").value = s;
+      if ($("#pomoLongInput")) $("#pomoLongInput").value = l;
+      return;
+    }
     case "pomoSound":
       pomo.sound = !pomo.sound;
       if (pomo.sound) playSoftSound("bell");
       render();
+      return;
+    case "breatheDur":
       return;
     case "book":
       return editBook(find("books"));
@@ -4349,6 +4975,7 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+await reconcilePomo();
 render();
 if ("serviceWorker" in navigator)
   navigator.serviceWorker

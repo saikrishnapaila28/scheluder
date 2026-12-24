@@ -12,7 +12,7 @@ export const colors = [
   "#fdca78",
 ];
 
-export function jewel(i, lit = false) {
+export function jewel(i, lit = false, customHue = "") {
   const style = [
     "round",
     "onion",
@@ -23,7 +23,8 @@ export function jewel(i, lit = false) {
     "drop",
     "onion",
   ][i % 8];
-  return `<span aria-hidden="true" class="jewel ${style} ${lit ? "on" : ""}" style="--hue:${colors[i % 8]}"><b></b><i></i><em>✦</em></span>`;
+  const hue = customHue || colors[i % 8];
+  return `<span aria-hidden="true" class="jewel ${style} ${lit ? "on" : ""}" style="--hue:${hue}"><b></b><i></i><em>✦</em></span>`;
 }
 
 // Eight lush, painterly botanical flower heads inspired by the reference meadow
@@ -131,8 +132,9 @@ export function meadowFlowerSvg(i, bloomed = false) {
   </svg>`;
 }
 
-export function miniBloom(i, bloomed = false, cls = "tileBloom") {
-  return `<span aria-hidden="true" class="${cls} ${bloomed ? "bloomed" : ""}" style="--hue:${colors[i % 8]}">
+export function miniBloom(i, bloomed = false, cls = "tileBloom", customHue = "") {
+  const hue = customHue || colors[i % 8];
+  return `<span aria-hidden="true" class="${cls} ${bloomed ? "bloomed" : ""}" style="--hue:${hue}">
     <svg viewBox="0 0 40 50" aria-hidden="true">
       <g class="mbSprout">
         <path class="stemLine" d="M20 47 L20 39" fill="none" stroke-width="2.2" stroke-linecap="round"/>
@@ -265,10 +267,10 @@ export function meadowCat() {
 
 export function meadowPlants(items, button, escape, allBloomed) {
   const heights = [0.96, 1.08, 1.04, 1.14, 0.94, 1.08, 0.98, 1.04];
-  return `<div class="meadowGarden ${allBloomed ? "allBloomed" : ""}" role="group" aria-label="Daily meadow flowers">${items
+  return `<div class="meadowGarden ${allBloomed ? "allBloomed" : ""} ${items.length === 0 ? "isEmpty" : ""}" role="group" aria-label="Daily meadow flowers">${items
     .map(
       (a, i) =>
-        `<div class="meadowSlot" data-idx="${i}" style="--j:${i};--hue:${colors[i % 8]};--growH:${heights[i % 8]}">${button(
+        `<div class="meadowSlot" data-idx="${i}" data-key="${escape(a.key || "")}" style="--j:${i};--hue:${a.color || colors[i % 8]};--growH:${heights[i % 8]}">${button(
           a.action,
           a.label,
           meadowFlowerSvg(i, a.on) +
@@ -286,13 +288,13 @@ export function meadowPlants(items, button, escape, allBloomed) {
 }
 
 export function floatingLights(items, button, escape, litAll) {
-  return `<div class="cord ${litAll ? "allLit" : ""}" role="group" aria-label="Daily pond lights">${items
+  return `<div class="cord ${litAll ? "allLit" : ""} ${items.length === 0 ? "isEmpty" : ""}" role="group" aria-label="Daily pond lights">${items
     .map(
       (a, i) =>
-        `<div class="pendant" data-idx="${i}" style="--j:${i};--hue:${colors[i % 8]};--length:${[23, 13, 27, 14, 24, 15, 25, 17][i % 8]}px">${button(
+        `<div class="pendant" data-idx="${i}" data-key="${escape(a.key || "")}" style="--j:${i};--hue:${a.color || colors[i % 8]};--length:${[23, 13, 27, 14, 24, 15, 25, 17][i % 8]}px">${button(
           a.action,
           a.label,
-          jewel(i, a.on) +
+          jewel(i, a.on, a.color || "") +
             '<span class="tip" role="tooltip"><strong>' +
             escape(a.title) +
             "</strong><small>" +
