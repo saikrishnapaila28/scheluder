@@ -7,4 +7,5 @@ Thumbs.db
 test-results/
 playwright-report/
 *.zip
+dist/config.js
 

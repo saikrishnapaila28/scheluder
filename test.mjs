@@ -18,6 +18,10 @@ import {
   focusMinutesForDay,
   normalizeTimerPrefs,
   normalizePomoSession,
+  diffStateToOutboxOps,
+  summarizeLocalDataForMerge,
+  mergePlannerStates,
+  applyRemoteChangeToState,
 } from "./dist/model.js";
 const day = "2026-12-23";
 assert.deepEqual(interpret("dentist Friday 3pm", day), {
@@ -209,4 +213,47 @@ assert.equal(
 );
 assert.equal(normalizePomoSession({ id: "bad", startedDay: "not-a-date" }), null);
 
-console.log("All schema, tracker, timer & model checks passed.");
+// Phase 3 sync model checks: sample skipping, deltas, tombstones, merge & conflict resolution
+const prevSync = seed(day);
+const nextSync = structuredClone(prevSync);
+nextSync.tasks.push({ id: "real-1", title: "Buy tea", day, time: "", minutes: 15, done: false });
+nextSync.days[day] = { ...(nextSync.days[day] || {}), water: 1 };
+const opsAdded = diffStateToOutboxOps(prevSync, nextSync, {}, { waterDeltaDay: day });
+assert.equal(opsAdded.some((o) => o.entity === "tasks" && o.recordId === "real-1" && o.action === "upsert"), true);
+// Sample tasks remain excluded from cloud sync queue
+assert.equal(opsAdded.some((o) => o.entity === "tasks" && o.recordId !== "real-1"), false);
+assert.equal(opsAdded.find((o) => o.entity === "daily_logs")?.deltas?.water, 1);
+
+// Tombstone emitted when deleting real item
+const afterDel = structuredClone(nextSync);
+afterDel.tasks = afterDel.tasks.filter((x) => x.id !== "real-1");
+const delOps = diffStateToOutboxOps(nextSync, afterDel, { "tasks:real-1": { rev: 2 } });
+assert.equal(delOps.some((o) => o.entity === "tasks" && o.recordId === "real-1" && o.action === "delete"), true);
+
+// Merge summary excludes sample entries
+const summary = summarizeLocalDataForMerge(nextSync);
+assert.equal(summary.tasks, 1);
+assert.equal(summary.habits, 0);
+
+// Conflict policy & tombstone non-resurrection
+const mergeTarget = structuredClone(nextSync);
+mergeTarget.days[day].note = "Local offline line";
+const pendingNoteOp = {
+  entity: "daily_logs",
+  recordId: day,
+  action: "upsert",
+  baseRevision: 1,
+  fields: { note: "Local offline line" },
+};
+const conflictRes = applyRemoteChangeToState(
+  mergeTarget,
+  { entity: "daily_logs", recordId: day, action: "upsert", revision: 3, payload: { note: "Remote device line" } },
+  [pendingNoteOp],
+  {},
+  day,
+);
+assert.equal(conflictRes.conflicts.length, 1);
+assert.equal(conflictRes.state.days[day].note.includes("Remote device line"), true);
+assert.equal(conflictRes.state.days[day].note.includes("Local offline line"), true);
+
+console.log("All schema, tracker, timer, sync & model checks passed.");

@@ -12,6 +12,7 @@ import {
 import { draw } from "./assets/vendor.js";
 import { createStore } from "./store.js";
 import { createAudioManager } from "./audio.js";
+import { createSyncEngine } from "./sync.js";
 import {
   SCHEMA_VERSION,
   BUILTIN_TRACKERS,
@@ -34,6 +35,8 @@ import {
   normalizeTrackerConfig,
   normalizeTimerPrefs,
   normalizeAudioPrefs,
+  summarizeLocalDataForMerge,
+  mergePlannerStates,
 } from "./model.js";
 
 const $ = (s, root = document) => root.querySelector(s),
@@ -377,6 +380,107 @@ const store = createStore({
 const boot = await store.load();
 let state = boot.state;
 storage = boot.storageHealthy;
+let deferredInstallPrompt = null;
+let swWaitingWorker = null;
+let swReloadApproved = false;
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (modal.open && $(".installPwaBox")) updateSyncSettingsUi();
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    notify("Daybloom installed on this device!");
+    if (modal.open && $(".installPwaBox")) updateSyncSettingsUi();
+  });
+}
+
+function promptSyncMergeChoice(summary, email) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const origOnClose = modal.onclose;
+    const finishChoice = (val) => {
+      if (settled) return;
+      settled = true;
+      modal.onclose = origOnClose;
+      if (modal.open) modal.close();
+      resolve(val);
+    };
+    const counts = [
+      summary.tasks && `${summary.tasks} task${summary.tasks === 1 ? "" : "s"}`,
+      summary.habits && `${summary.habits} habit${summary.habits === 1 ? "" : "s"}`,
+      summary.days && `${summary.days} daily log${summary.days === 1 ? "" : "s"}`,
+      summary.books && `${summary.books} book${summary.books === 1 ? "" : "s"}`,
+      summary.expenses && `${summary.expenses} expense${summary.expenses === 1 ? "" : "s"}`,
+      summary.goals && `${summary.goals} goal${summary.goals === 1 ? "" : "s"}`,
+      summary.photos && `${summary.photos} photo${summary.photos === 1 ? "" : "s"}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    open(
+      "Bring local data to your account?",
+      `<p>This browser has existing entries (<strong>${esc(counts || summary.total + " items")}</strong>). Untouched demo examples are never uploaded.</p>
+       <p class="muted">Signing in as <strong>${esc(email || "your account")}</strong>:</p>
+       <div class="syncMergeChoices">
+         <button type="button" class="primary" data-merge-choice="merge">Merge local &amp; cloud account</button>
+         <button type="button" class="soft" data-merge-choice="cloud">Use cloud account only (keep local offline separately)</button>
+         <button type="button" class="textbutton" data-merge-choice="cancel">Cancel sign-in</button>
+       </div>`,
+      () => finishChoice("merge"),
+      { className: "syncMergeDialog" },
+    );
+    modal.querySelectorAll("[data-merge-choice]").forEach((el) => {
+      el.addEventListener("click", () => finishChoice(el.dataset.mergeChoice || "cancel"));
+    });
+    modal.onclose = () => {
+      origOnClose?.();
+      finishChoice("cancel");
+    };
+  });
+}
+
+function updateRailSyncBadge() {
+  const st = sync?.getStatus?.();
+  const avatarBtn = $(".rail .avatar");
+  if (!avatarBtn || !st) return;
+  avatarBtn.dataset.sync = st.mode || "local";
+  avatarBtn.title = st.userId
+    ? `Profile (${st.email || "Signed in"} · ${st.mode}${st.pendingCount ? `, ${st.pendingCount} pending` : ""})`
+    : "Profile (Local only)";
+}
+
+function updateSyncSettingsUi() {
+  const box = $(".accountSyncBox");
+  if (box) {
+    box.outerHTML = renderAccountSyncSection();
+    bindAccountSyncEvents();
+  }
+  const pwaBox = $(".installPwaBox");
+  if (pwaBox) {
+    pwaBox.outerHTML = renderInstallPwaSection();
+    bindInstallPwaEvents();
+  }
+  draw();
+}
+
+const sync = createSyncEngine({
+  store,
+  summarizeLocalData: summarizeLocalDataForMerge,
+  mergeStates: mergePlannerStates,
+  notify,
+  onStatusChange: () => {
+    updateRailSyncBadge();
+    if (modal.open && $(".accountSyncBox")) updateSyncSettingsUi();
+  },
+  onStatePulled: (nextState) => {
+    state = nextState;
+    applyMode();
+    if (!modal.open || $(".accountSyncBox")) render();
+  },
+  promptMergeChoice: promptSyncMergeChoice,
+});
 
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
@@ -392,6 +496,9 @@ function mutateState(label, mutatorFn, opts = {}) {
     ...opts,
   });
   state = store.getState();
+  promise.then((res) => {
+    if (res?.ok && !opts.silentSync) sync?.scheduleSync?.();
+  });
   return promise;
 }
 
@@ -523,19 +630,21 @@ function scheduleToastHide(ms) {
   }, ms);
 }
 
-function showToastNow(s, { undo = false } = {}) {
+function showToastNow(s, { undo = false, updateWorker = false } = {}) {
   const toast = $("#toast");
   (modal.open ? modal : document.body).append(toast);
   clearTimeout(toastTimer);
   toastActive = true;
   toast.innerHTML =
     `<span class="toastMsg">${esc(s)}</span>` +
-    (undo && undoStack.length
-      ? `<button type="button" data-do="undo" class="toastUndo" aria-label="Undo last action">Undo</button>`
-      : "");
-  toast.classList.toggle("hasUndo", Boolean(undo && undoStack.length));
+    (updateWorker
+      ? `<button type="button" data-do="applySwUpdate" class="toastUndo" aria-label="Reload app update">Reload now</button>`
+      : undo && undoStack.length
+        ? `<button type="button" data-do="undo" class="toastUndo" aria-label="Undo last action">Undo</button>`
+        : "");
+  toast.classList.toggle("hasUndo", Boolean(updateWorker || (undo && undoStack.length)));
   toast.classList.add("visible");
-  scheduleToastHide(undo ? 5200 : 3200);
+  scheduleToastHide(updateWorker ? 12000 : undo ? 5200 : 3200);
 }
 
 function notify(s, opts = {}) {
@@ -1002,13 +1111,17 @@ function rail() {
       "",
       (view === a ? 'aria-current="page" ' : "") + extra,
     );
+  const st = sync?.getStatus?.() || { mode: "local" };
+  const avatarTitle = st.userId
+    ? `Profile (${st.email || "Signed in"} · ${st.mode}${st.pendingCount ? `, ${st.pendingCount} pending` : ""})`
+    : "Profile (Local only)";
   return `<div class="rail ${expanded ? "expanded" : ""}">${btn("expand", expanded ? "Collapse sidebar" : "Expand sidebar", icon(expanded ? "chevrons-left" : "chevrons-right") + `<span>${expanded ? "Collapse" : "Expand"}</span>`, "railbtn expand", "", `aria-expanded="${expanded}"`)}${item("quick", "Quick capture", "plus", "quick")}<nav aria-label="Primary">${Object.entries(
     links,
   )
     .map(([a, [i, l]]) => item(a, l, i, a === "more" ? "mobileMore" : ""))
     .join(
       "",
-    )}</nav><div class="railend">${item("settings", "Settings", "settings")}${btn("settings", "Profile", esc((state.profile || "S")[0].toUpperCase()), "avatar")}</div></div>`;
+    )}</nav><div class="railend">${item("settings", "Settings", "settings")}${btn("settings", avatarTitle, esc((state.profile || "S")[0].toUpperCase()), "avatar", "", `data-sync="${esc(st.mode || "local")}"`)}</div></div>`;
 }
 
 function meadowArt() {
@@ -4252,6 +4365,210 @@ function breathe() {
   }
 }
 
+function syncModeLabel(st) {
+  switch (st.mode) {
+    case "synced":
+      return "Synced";
+    case "syncing":
+      return "Syncing…";
+    case "offline":
+      return st.pendingCount ? `Offline · ${st.pendingCount} pending` : "Offline";
+    case "pending":
+      return `${st.pendingCount || 1} change${st.pendingCount === 1 ? "" : "s"} pending`;
+    case "auth_expired":
+      return "Sign-in needed";
+    case "error":
+      return "Sync retrying";
+    case "unconfigured":
+      return "Endpoint needed";
+    default:
+      return "Local only";
+  }
+}
+
+function renderAccountSyncSection() {
+  const st = sync.getStatus();
+  const cfg = sync.getConfig();
+  const signedIn = Boolean(st.userId);
+  const statusBadge = `<span class="syncPill ${esc(st.mode || "local")}">${esc(syncModeLabel(st))}</span>`;
+  const configPanel = `<details class="syncSetupDetails" ${!cfg && signedIn ? "open" : ""}>
+    <summary>Cloud endpoint config (Supabase free plan)</summary>
+    <div class="syncSetupFields">
+      <p class="muted">Optional self-hosted Supabase URL &amp; public anon/publishable key. Stored locally per browser — never enter a <code>service_role</code> key.</p>
+      <label>Supabase Project URL<input id="syncUrlInput" type="url" value="${esc(cfg?.supabaseUrl || "")}" placeholder="https://your-ref.supabase.co" autocomplete="off"></label>
+      <label>Public Anon / Publishable Key<input id="syncKeyInput" type="text" value="${esc(cfg?.supabaseAnonKey || "")}" placeholder="eyJ..." autocomplete="off"></label>
+      <div class="inline">
+        <button type="button" class="soft" id="syncSaveConfigBtn">Save endpoint</button>
+        ${cfg ? `<button type="button" class="textbutton" id="syncClearConfigBtn">Disconnect server</button>` : ""}
+      </div>
+      <p class="formError" id="syncFormError" hidden role="alert"></p>
+    </div>
+  </details>`;
+
+  if (signedIn) {
+    const lastSyncText = st.lastSyncAt
+      ? `Last synced ${new Date(st.lastSyncAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+      : "Waiting for initial sync";
+    const conflictsHtml =
+      st.conflicts && st.conflicts.length
+        ? `<p class="syncConflictNote">${icon("circle-alert")}Merged ${st.conflicts.length} concurrent edit(s); text drafts preserved.</p>`
+        : "";
+    return `<div class="accountSyncBox">
+      <div class="row"><h3>${icon("cloud")}Account &amp; sync</h3>${statusBadge}</div>
+      <p class="syncIdentity">Signed in as <strong>${esc(st.email || st.userId)}</strong> · <span>${esc(lastSyncText)}</span>${st.pendingCount ? ` · <strong>${st.pendingCount} queued</strong>` : ""}</p>
+      ${st.lastError ? `<p class="formError" role="alert">${esc(st.lastError)}</p>` : ""}
+      ${conflictsHtml}
+      <div class="inline">
+        <button type="button" class="soft" id="syncNowBtn" ${!cfg ? "disabled" : ""}>${icon("refresh-cw")}Sync now</button>
+        <button type="button" class="soft" id="syncSignOutBtn">Sign out</button>
+        <button type="button" class="textbutton" id="syncDeleteCloudBtn">Delete cloud copy</button>
+      </div>
+      ${configPanel}
+    </div>`;
+  }
+
+  return `<div class="accountSyncBox">
+    <div class="row"><h3>${icon("cloud")}Account &amp; sync</h3>${statusBadge}</div>
+    <p class="muted">Optional free cross-device sync. Keep everything local-only on this browser, or sign in to sync across phone and desktop.</p>
+    ${
+      cfg
+        ? `<div class="syncAuthFields">
+            <label>Email<input id="syncEmailInput" type="email" placeholder="you@example.com" autocomplete="email"></label>
+            <label>Password <small class="muted">(for email+password; leave blank for magic link)</small><input id="syncPassInput" type="password" placeholder="At least 6 characters" autocomplete="current-password"></label>
+            <div class="inline syncAuthBtns">
+              <button type="button" class="soft" id="syncSignInBtn">Sign in</button>
+              <button type="button" class="soft" id="syncSignUpBtn">Create account</button>
+              <button type="button" class="textbutton" id="syncOtpBtn">Email magic link</button>
+            </div>
+            ${cfg.enableGoogleOAuth !== false ? `<button type="button" class="soft syncGoogleBtn" id="syncGoogleBtn">${icon("globe")}Continue with Google</button>` : ""}
+          </div>`
+        : `<p class="muted">No Supabase server connected yet — planner data stays privately in this browser unless you connect an endpoint below.</p>`
+    }
+    <p class="formError" id="syncFormError" hidden role="alert"></p>
+    ${configPanel}
+  </div>`;
+}
+
+function renderInstallPwaSection() {
+  const isStandalone =
+    matchMedia("(display-mode: standalone)").matches ||
+    window.navigator.standalone === true;
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const isIos = /iPad|iPhone|iPod/i.test(ua);
+  return `<div class="installPwaBox">
+    <div class="row"><h3>${icon("smartphone")}App &amp; offline mode</h3><span class="syncPill ${isStandalone ? "synced" : "local"}">${isStandalone ? "Installed" : "PWA ready"}</span></div>
+    ${
+      isStandalone
+        ? `<p class="muted">Running as an installed app. All 9 views and your local data remain available offline.</p>`
+        : deferredInstallPrompt
+          ? `<p class="muted">Install Daybloom on your home screen or desktop for faster launch and offline access.</p><button type="button" class="soft" id="installPwaBtn">${icon("download")}Install Daybloom app</button>`
+          : isIos
+            ? `<p class="muted">On iPhone/iPad Safari: tap the <strong>Share</strong> icon, then <strong>Add to Home Screen</strong>. Open it weekly so iOS keeps offline storage active.</p>`
+            : `<p class="muted">Use your browser’s <strong>Install app</strong> icon in the address bar or menu. Everything works offline even without installing.</p>`
+    }
+  </div>`;
+}
+
+function bindAccountSyncEvents() {
+  const errEl = $("#syncFormError");
+  const showErr = (msg) => {
+    if (!errEl) return;
+    errEl.hidden = !msg;
+    errEl.textContent = msg || "";
+  };
+  $("#syncSaveConfigBtn")?.addEventListener("click", async () => {
+    const res = await sync.saveRuntimeConfig({
+      supabaseUrl: $("#syncUrlInput")?.value || "",
+      supabaseAnonKey: $("#syncKeyInput")?.value || "",
+    });
+    if (!res.ok) return showErr(res.error);
+    showErr("");
+    updateSyncSettingsUi();
+    notify("Cloud endpoint saved locally");
+  });
+  $("#syncClearConfigBtn")?.addEventListener("click", async () => {
+    await sync.saveRuntimeConfig({ supabaseUrl: "", supabaseAnonKey: "" });
+    updateSyncSettingsUi();
+    notify("Cloud endpoint disconnected");
+  });
+  $("#syncSignInBtn")?.addEventListener("click", async () => {
+    const email = $("#syncEmailInput")?.value || "";
+    const pass = $("#syncPassInput")?.value || "";
+    if (!email || !pass) return showErr("Enter email and password (or use Email magic link).");
+    showErr("");
+    const res = await sync.signInWithPassword(email, pass);
+    if (!res.ok && !res.cancelled) return showErr(res.error);
+    if (res.ok && modal.open && $(".accountSyncBox")) updateSyncSettingsUi();
+  });
+  $("#syncSignUpBtn")?.addEventListener("click", async () => {
+    const email = $("#syncEmailInput")?.value || "";
+    const pass = $("#syncPassInput")?.value || "";
+    if (!email || pass.length < 6) return showErr("Enter email and a password of at least 6 characters.");
+    showErr("");
+    const res = await sync.signUpWithPassword(email, pass, state.profile);
+    if (!res.ok && !res.cancelled) return showErr(res.error);
+    if (res.needsEmailConfirm) notify(res.message);
+    if (res.ok && modal.open && $(".accountSyncBox")) updateSyncSettingsUi();
+  });
+  $("#syncOtpBtn")?.addEventListener("click", async () => {
+    const email = $("#syncEmailInput")?.value || "";
+    if (!email) return showErr("Enter your email address first.");
+    showErr("");
+    const res = await sync.signInWithOtp(email);
+    if (!res.ok) return showErr(res.error);
+    notify(res.message);
+  });
+  $("#syncGoogleBtn")?.addEventListener("click", async () => {
+    const res = await sync.signInWithGoogle();
+    if (!res.ok) showErr(res.error);
+  });
+  $("#syncNowBtn")?.addEventListener("click", async () => {
+    const res = await sync.syncNow();
+    if (!res.ok && res.error) notify(res.error);
+    else if (res.ok) notify("Synced with cloud");
+    updateSyncSettingsUi();
+  });
+  $("#syncSignOutBtn")?.addEventListener("click", async () => {
+    const res = await sync.signOut({ discardPending: false });
+    if (res.needsConfirm) {
+      open(
+        "Unsynced changes pending",
+        `<p>You have <strong>${res.pendingCount} offline edit(s)</strong> not yet synced to your cloud account. Signing out while offline will discard those unsynced pending items from this device's cache.</p>` +
+          `<div class="actions">${btn("close", "Stay signed in", "Keep editing", "soft")}<button type="button" class="primary" id="confirmForceSignOut">Sign out &amp; discard pending</button></div>`,
+      );
+      $("#confirmForceSignOut")?.addEventListener("click", async () => {
+        modal.close();
+        await sync.signOut({ discardPending: true });
+      });
+      return;
+    }
+    if (modal.open && $(".accountSyncBox")) updateSyncSettingsUi();
+  });
+  $("#syncDeleteCloudBtn")?.addEventListener("click", () => {
+    open(
+      "Delete cloud copy?",
+      `<p>This permanently deletes your synchronized tables for this account from the cloud server and signs you out on this device. Export a JSON backup first if you want an offline copy.</p>` +
+        `<div class="actions">${btn("close", "Cancel", "Cancel", "soft")}<button type="button" class="danger" id="confirmDeleteCloud">Delete cloud data</button></div>`,
+    );
+    $("#confirmDeleteCloud")?.addEventListener("click", async () => {
+      modal.close();
+      const res = await sync.deleteAllCloudData();
+      if (!res.ok) notify(res.error);
+    });
+  });
+}
+
+function bindInstallPwaEvents() {
+  $("#installPwaBtn")?.addEventListener("click", async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    const res = await deferredInstallPrompt.userChoice.catch(() => null);
+    deferredInstallPrompt = null;
+    if (res?.outcome === "accepted") notify("Installing Daybloom…");
+    if (modal.open && $(".installPwaBox")) updateSyncSettingsUi();
+  });
+}
+
 async function settings() {
   const sc = sceneKind();
   const ap = getAudioPrefs();
@@ -4266,6 +4583,8 @@ async function settings() {
       'required maxlength="24"',
     ) +
       `<div class="sceneSetting"><span class="fileFieldLabel">Scene theme</span><div class="sceneSwitchRow" role="radiogroup" aria-label="Scene theme">${btn("setScene", "Koi pond scene", icon("droplets") + "<span>Koi pond</span>", "sceneOpt " + (sc === "pond" ? "active" : ""), "pond", `role="radio" aria-checked="${sc === "pond"}"`)}${btn("setScene", "Meadow home scene", icon("flower-2") + "<span>Meadow home</span>", "sceneOpt " + (sc === "meadow" ? "active" : ""), "meadow", `role="radio" aria-checked="${sc === "meadow"}"`)}</div></div>` +
+      renderAccountSyncSection() +
+      renderInstallPwaSection() +
       `<div class="audioSettingBox">
         <div class="row"><h3>${icon("volume-2")}Sound & audio</h3><span class="audioVolBadge" id="audioVolLabel">${Math.round(ap.volume * 100)}%</span></div>
         <label class="toggleCard compact"><input type="checkbox" id="audMasterMute" ${ap.masterMute ? "checked" : ""}><span class="toggleCopy"><strong>Master mute</strong><small>Silence all audio across focus & scenes</small></span><span class="switchPill" aria-hidden="true"><i></i></span></label>
@@ -4335,6 +4654,8 @@ async function settings() {
       $("#audioVolLabel").textContent = (Number($("#audVolume")?.value) || 0) + "%";
     }
   });
+  bindAccountSyncEvents();
+  bindInstallPwaEvents();
   $("#restore").onchange = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -4367,6 +4688,7 @@ async function settings() {
         modal.close();
         applyMode();
         render();
+        sync.scheduleSync();
         notify("Backup restored · Previous data kept in safety snapshot", { undo: true });
       },
     );
@@ -5103,11 +5425,15 @@ document.addEventListener("click", async (e) => {
         dd.water = Math.max(0, Math.min(99, (dd.water || 0) - applied));
         if (!hadExplicitGoal) delete dd.waterGoal;
       });
-      mutateState(a === "pour" ? "Pour glass" : "Remove glass", (draft) => {
-        const dd = (draft.days[targetDay] ??= {});
-        dd.water = Math.min(99, Math.max(0, (dd.water || 0) + delta));
-        if (dd.waterGoal == null) dd.waterGoal = waterGoalForDay(targetDay, dd, draft);
-      });
+      mutateState(
+        a === "pour" ? "Pour glass" : "Remove glass",
+        (draft) => {
+          const dd = (draft.days[targetDay] ??= {});
+          dd.water = Math.min(99, Math.max(0, (dd.water || 0) + delta));
+          if (dd.waterGoal == null) dd.waterGoal = waterGoalForDay(targetDay, dd, draft);
+        },
+        { waterDeltaDay: targetDay },
+      );
       if (patchWaterInPlace(before, after)) {
         notify(
           after >= wGoal && before < wGoal
@@ -5305,6 +5631,12 @@ document.addEventListener("click", async (e) => {
       return addBook();
     case "book":
       return id ? editBook(find("books")) : addBook();
+    case "applySwUpdate":
+      if (swWaitingWorker) {
+        swReloadApproved = true;
+        swWaitingWorker.postMessage({ type: "SKIP_WAITING" });
+      }
+      return;
     case "setActiveBook": {
       const bx = find("books");
       if (!bx) return;
@@ -5500,9 +5832,39 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+await sync.init();
+state = store.getState();
 await reconcilePomo();
+applyMode();
 render();
-if ("serviceWorker" in navigator)
+updateRailSyncBadge();
+
+if (typeof window !== "undefined") {
+  window.__daybloom = { store, sync, getState: () => state };
+}
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (swReloadApproved) location.reload();
+  });
   navigator.serviceWorker
     .register("./sw.js")
+    .then((reg) => {
+      const announceUpdate = (worker) => {
+        if (!worker || !navigator.serviceWorker.controller) return;
+        swWaitingWorker = worker;
+        showToastNow("App update ready", { updateWorker: true });
+      };
+      if (reg.waiting) announceUpdate(reg.waiting);
+      reg.addEventListener("updatefound", () => {
+        const next = reg.installing;
+        if (!next) return;
+        next.addEventListener("statechange", () => {
+          if (next.state === "installed" && navigator.serviceWorker.controller) {
+            announceUpdate(next);
+          }
+        });
+      });
+    })
     .catch(() => notify("Offline mode unavailable in this browser."));
+}

@@ -1,17 +1,30 @@
 import { Dexie } from "./assets/vendor.js";
-import { SCHEMA_VERSION, hydrateState, key, uid } from "./model.js";
+import {
+  SCHEMA_VERSION,
+  applyRemoteChangeToState,
+  diffStateToOutboxOps,
+  hydrateState,
+  key,
+  uid,
+} from "./model.js";
 
 const DB_NAME = "daybloom-v1";
 const CHANNEL_NAME = "daybloom-v1";
 const PERSONAL_ID = "personal";
-const META_ID = "personal-meta";
 const BACKUP_ID = "pre-restore-backup";
 
+function metaIdFor(scope = PERSONAL_ID) {
+  return `${scope}-meta`;
+}
+
+function backupIdFor(scope = PERSONAL_ID) {
+  return scope === PERSONAL_ID ? BACKUP_ID : `${scope}-pre-restore`;
+}
+
 /**
- * Creates a transactional, cross-tab-safe Dexie persistence store for Daybloom.
- * Preserves existing daybloom-v1 data across v1->v2 schema upgrade and prevents
- * stale-snapshot cross-tab overwrites via transactional read-modify-write +
- * BroadcastChannel revision invalidation.
+ * Creates a transactional, cross-tab-safe & multi-account Dexie persistence store.
+ * Preserves existing daybloom-v1 data across v1->v2->v3 upgrades, isolates
+ * signed-in caches per user scope, and commits mutations + outbox ops atomically.
  */
 export function createStore({
   dbName = DB_NAME,
@@ -27,8 +40,15 @@ export function createStore({
     outbox: "++seq,id,entityType,entityId,ts",
     photos: "id",
   });
+  db.version(3).stores({
+    data: "id",
+    meta: "id",
+    outbox: "++seq,id,scope,opId,entity,recordId,ts",
+    photos: "id",
+  });
 
   const tabId = uid();
+  let activeScope = PERSONAL_ID;
   let state = null;
   let revision = 0;
   let storageHealthy = true;
@@ -68,10 +88,10 @@ export function createStore({
       ? new BroadcastChannel(CHANNEL_NAME)
       : null;
 
-  function broadcastRev(rev) {
+  function broadcastRev(rev, scope = activeScope) {
     if (!channel) return;
     try {
-      channel.postMessage({ type: "rev-changed", rev, tabId });
+      channel.postMessage({ type: "rev-changed", rev, scope, tabId });
     } catch {
       // Ignore closed-channel errors during unload
     }
@@ -83,13 +103,25 @@ export function createStore({
     onStorageError(lastError, label, err);
   }
 
-  async function load() {
+  function freshStateForScope(scope) {
+    const res = hydrateState(null, dayFn());
+    if (scope !== PERSONAL_ID) {
+      res.state.tasks = [];
+      res.state.habits = [];
+      res.state.expenses = [];
+    }
+    return res.state;
+  }
+
+  async function load(targetScope = activeScope) {
+    activeScope = targetScope || PERSONAL_ID;
+    const mId = metaIdFor(activeScope);
     try {
       let loaded = null;
       let loadedRev = 0;
       await db.transaction("rw", db.data, db.meta, db.photos, async () => {
-        const dataRow = await db.data.get(PERSONAL_ID);
-        const metaRow = await db.meta.get(META_ID);
+        const dataRow = await db.data.get(activeScope);
+        const metaRow = await db.meta.get(mId);
         loadedRev = Number.isFinite(metaRow?.revision) ? metaRow.revision : 0;
 
         if (dataRow && dataRow.data) {
@@ -99,9 +131,10 @@ export function createStore({
           await warmPhotoCache(loaded);
           if (!metaRow || res.migratedFrom < SCHEMA_VERSION || offloaded) {
             const nextRev = Math.max(1, loadedRev);
-            await db.data.put({ id: PERSONAL_ID, data: loaded });
+            await db.data.put({ id: activeScope, data: loaded });
             await db.meta.put({
-              id: META_ID,
+              ...(metaRow || {}),
+              id: mId,
               revision: nextRev,
               schemaVersion: SCHEMA_VERSION,
               updatedAt: Date.now(),
@@ -110,12 +143,11 @@ export function createStore({
             loadedRev = nextRev;
           }
         } else {
-          const res = hydrateState(null, dayFn());
-          loaded = res.state;
+          loaded = freshStateForScope(activeScope);
           loadedRev = 1;
-          await db.data.put({ id: PERSONAL_ID, data: loaded });
+          await db.data.put({ id: activeScope, data: loaded });
           await db.meta.put({
-            id: META_ID,
+            id: mId,
             revision: 1,
             schemaVersion: SCHEMA_VERSION,
             updatedAt: Date.now(),
@@ -131,7 +163,7 @@ export function createStore({
     } catch (err) {
       storageHealthy = false;
       lastError = err?.message || "IndexedDB unavailable";
-      state = hydrateState(null, dayFn()).state;
+      state = freshStateForScope(activeScope);
       return { state, revision: 0, storageHealthy: false, error: lastError };
     }
   }
@@ -139,10 +171,11 @@ export function createStore({
   async function syncFromDbIfStale() {
     if (!storageHealthy) return false;
     try {
-      const metaRow = await db.meta.get(META_ID);
+      const mId = metaIdFor(activeScope);
+      const metaRow = await db.meta.get(mId);
       const dbRev = Number.isFinite(metaRow?.revision) ? metaRow.revision : 0;
       if (dbRev <= revision) return false;
-      const dataRow = await db.data.get(PERSONAL_ID);
+      const dataRow = await db.data.get(activeScope);
       if (!dataRow?.data) return false;
       const res = hydrateState(dataRow.data, dayFn());
       await warmPhotoCache(res.state);
@@ -169,13 +202,15 @@ export function createStore({
       return Promise.resolve({ ok: false, error: lastError || "Storage unavailable" });
     }
 
+    const scope = activeScope;
+    const mId = metaIdFor(scope);
     const work = async () => {
       let committedRev = expectedRev;
       let rebased = false;
       let aborted = false;
       await db.transaction("rw", db.data, db.meta, db.outbox, async () => {
-        const dataRow = await db.data.get(PERSONAL_ID);
-        const metaRow = await db.meta.get(META_ID);
+        const dataRow = await db.data.get(scope);
+        const metaRow = await db.meta.get(mId);
         const dbRev = Number.isFinite(metaRow?.revision) ? metaRow.revision : 0;
 
         const base =
@@ -183,6 +218,7 @@ export function createStore({
             ? hydrateState(dataRow.data, dayFn()).state
             : hydrateState(state, dayFn()).state;
 
+        const prevSnap = scope !== PERSONAL_ID ? structuredClone(base) : null;
         if (dbRev > expectedRev && metaRow?.lastTab !== tabId) {
           rebased = true;
         }
@@ -192,26 +228,39 @@ export function createStore({
           return;
         }
         const nextRev = Math.max(dbRev, expectedRev) + 1;
-        await db.data.put({ id: PERSONAL_ID, data: base });
+        await db.data.put({ id: scope, data: base });
         await db.meta.put({
-          id: META_ID,
+          ...(metaRow || {}),
+          id: mId,
           revision: nextRev,
           schemaVersion: SCHEMA_VERSION,
           updatedAt: Date.now(),
           lastTab: tabId,
         });
-        if (Array.isArray(opts.outboxOps) && opts.outboxOps.length) {
+        const opsToQueue =
+          Array.isArray(opts.outboxOps) && opts.outboxOps.length
+            ? opts.outboxOps
+            : prevSnap && !opts.skipOutbox
+              ? diffStateToOutboxOps(prevSnap, base, metaRow?.syncRevs || {}, opts)
+              : [];
+        if (opsToQueue.length) {
           const ts = Date.now();
-          for (const op of opts.outboxOps) {
+          for (const op of opsToQueue) {
             await db.outbox.add({
-              id: op.id || uid(),
-              entityType: op.entityType || "unknown",
-              entityId: op.entityId || "",
-              opType: op.opType || "upsert",
-              payload: op.payload ?? null,
-              baseRev: dbRev,
+              id: op.id || op.opId || uid(),
+              scope,
+              opId: op.opId || op.id || uid(),
+              entity: op.entity || op.entityType || "unknown",
+              recordId: op.recordId || op.entityId || "",
+              action: op.action || op.opType || "upsert",
+              baseRevision: Number(op.baseRevision || 0),
+              fields: op.fields || {},
+              deltas: op.deltas || {},
+              deletedAt: op.deletedAt || null,
               ts,
               retries: 0,
+              nextRetryAt: 0,
+              lastError: "",
             });
           }
         }
@@ -222,7 +271,7 @@ export function createStore({
       if (aborted) return { ok: false, aborted: true };
       storageHealthy = true;
       lastError = "";
-      broadcastRev(committedRev);
+      broadcastRev(committedRev, scope);
       if (rebased) {
         onRemoteSync(state, revision, { rebased: true });
       }
@@ -238,16 +287,20 @@ export function createStore({
   }
 
   async function restoreBackup(validatedState) {
+    const scope = activeScope;
+    const mId = metaIdFor(scope);
+    const bId = backupIdFor(scope);
     const work = async () => {
       let nextRev = revision + 1;
-      await db.transaction("rw", db.data, db.meta, db.photos, async () => {
-        const curRow = await db.data.get(PERSONAL_ID);
-        const curMeta = await db.meta.get(META_ID);
+      await db.transaction("rw", db.data, db.meta, db.outbox, db.photos, async () => {
+        const curRow = await db.data.get(scope);
+        const curMeta = await db.meta.get(mId);
         const dbRev = Number.isFinite(curMeta?.revision)
           ? curMeta.revision
           : revision;
+        const prevSnap = curRow?.data ? hydrateState(curRow.data, dayFn()).state : structuredClone(state);
         await db.data.put({
-          id: BACKUP_ID,
+          id: bId,
           data: curRow?.data ?? state,
           savedAt: Date.now(),
           rev: dbRev,
@@ -256,20 +309,28 @@ export function createStore({
         await offloadPhotosInState(cleanIncoming);
         await warmPhotoCache(cleanIncoming);
         nextRev = dbRev + 1;
-        await db.data.put({ id: PERSONAL_ID, data: cleanIncoming });
+        await db.data.put({ id: scope, data: cleanIncoming });
         await db.meta.put({
-          id: META_ID,
+          ...(curMeta || {}),
+          id: mId,
           revision: nextRev,
           schemaVersion: SCHEMA_VERSION,
           updatedAt: Date.now(),
           lastTab: tabId,
         });
+        if (scope !== PERSONAL_ID && prevSnap) {
+          const ops = diffStateToOutboxOps(prevSnap, cleanIncoming, curMeta?.syncRevs || {});
+          const ts = Date.now();
+          for (const op of ops) {
+            await db.outbox.add({ ...op, id: op.opId, scope, ts, retries: 0, nextRetryAt: 0 });
+          }
+        }
         state = cleanIncoming;
       });
       revision = nextRev;
       storageHealthy = true;
       lastError = "";
-      broadcastRev(nextRev);
+      broadcastRev(nextRev, scope);
       return { ok: true, revision: nextRev };
     };
     const run = txQueue.then(work);
@@ -282,7 +343,7 @@ export function createStore({
 
   async function hasPreRestoreBackup() {
     try {
-      const row = await db.data.get(BACKUP_ID);
+      const row = await db.data.get(backupIdFor(activeScope));
       return row?.data ? { exists: true, savedAt: row.savedAt || 0 } : { exists: false, savedAt: 0 };
     } catch {
       return { exists: false, savedAt: 0 };
@@ -290,15 +351,18 @@ export function createStore({
   }
 
   async function rollbackPreRestore() {
+    const scope = activeScope;
+    const mId = metaIdFor(scope);
+    const bId = backupIdFor(scope);
     const work = async () => {
       let restoredState = null;
       let nextRev = revision + 1;
       await db.transaction("rw", db.data, db.meta, async () => {
-        const backupRow = await db.data.get(BACKUP_ID);
+        const backupRow = await db.data.get(bId);
         if (!backupRow?.data) {
           throw new Error("No pre-restore snapshot found.");
         }
-        const curMeta = await db.meta.get(META_ID);
+        const curMeta = await db.meta.get(mId);
         const dbRev = Number.isFinite(curMeta?.revision)
           ? curMeta.revision
           : revision;
@@ -306,9 +370,10 @@ export function createStore({
         await offloadPhotosInState(hydrated);
         await warmPhotoCache(hydrated);
         nextRev = dbRev + 1;
-        await db.data.put({ id: PERSONAL_ID, data: hydrated });
+        await db.data.put({ id: scope, data: hydrated });
         await db.meta.put({
-          id: META_ID,
+          ...(curMeta || {}),
+          id: mId,
           revision: nextRev,
           schemaVersion: SCHEMA_VERSION,
           updatedAt: Date.now(),
@@ -318,7 +383,7 @@ export function createStore({
       });
       state = restoredState;
       revision = nextRev;
-      broadcastRev(nextRev);
+      broadcastRev(nextRev, scope);
       return { ok: true, state, revision: nextRev };
     };
     const run = txQueue.then(work);
@@ -333,6 +398,7 @@ export function createStore({
     channel.addEventListener("message", (e) => {
       const msg = e.data;
       if (!msg || msg.type !== "rev-changed" || msg.tabId === tabId) return;
+      if (msg.scope && msg.scope !== activeScope) return;
       if (Number.isFinite(msg.rev) && msg.rev > revision) {
         syncFromDbIfStale();
       }
@@ -387,17 +453,248 @@ export function createStore({
     return out;
   }
 
+  async function getGlobalMeta(keyName) {
+    if (!storageHealthy) return null;
+    try {
+      const row = await db.meta.get(`global:${keyName}`);
+      return row ? row.value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function setGlobalMeta(keyName, value) {
+    if (!storageHealthy) return;
+    if (value == null) {
+      await db.meta.delete(`global:${keyName}`);
+    } else {
+      await db.meta.put({ id: `global:${keyName}`, value, updatedAt: Date.now() });
+    }
+  }
+
+  async function getScopeMeta(scope = activeScope) {
+    if (!storageHealthy) return null;
+    return (await db.meta.get(metaIdFor(scope))) || null;
+  }
+
+  async function peekScopeState(scope = PERSONAL_ID) {
+    try {
+      const row = await db.data.get(scope);
+      return row?.data ? hydrateState(row.data, dayFn()).state : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function setScope(nextScope) {
+    const cleanScope = nextScope || PERSONAL_ID;
+    const run = txQueue.then(() => load(cleanScope));
+    txQueue = run.catch(() => {});
+    return run;
+  }
+
+  async function mergeFromScope(fromScope, mergeFn) {
+    const targetScope = activeScope;
+    const mId = metaIdFor(targetScope);
+    const work = async () => {
+      await db.transaction("rw", db.data, db.meta, db.outbox, async () => {
+        const fromRow = await db.data.get(fromScope);
+        if (!fromRow?.data) return;
+        const curRow = await db.data.get(targetScope);
+        const curMeta = await db.meta.get(mId);
+        const base = curRow?.data
+          ? hydrateState(curRow.data, dayFn()).state
+          : freshStateForScope(targetScope);
+        const prevSnap = structuredClone(base);
+        const merged = mergeFn(base, fromRow.data, dayFn());
+        const ops = targetScope !== PERSONAL_ID
+          ? diffStateToOutboxOps(prevSnap, merged, curMeta?.syncRevs || {})
+          : [];
+        const dbRev = Number.isFinite(curMeta?.revision) ? curMeta.revision : 0;
+        const nextRev = dbRev + 1;
+        await db.data.put({ id: targetScope, data: merged });
+        await db.meta.put({
+          ...(curMeta || {}),
+          id: mId,
+          revision: nextRev,
+          schemaVersion: SCHEMA_VERSION,
+          updatedAt: Date.now(),
+          lastTab: tabId,
+        });
+        const ts = Date.now();
+        for (const op of ops) {
+          await db.outbox.add({ ...op, id: op.opId, scope: targetScope, ts, retries: 0, nextRetryAt: 0 });
+        }
+        state = merged;
+        revision = nextRev;
+      });
+    };
+    const run = txQueue.then(work);
+    txQueue = run.catch(() => {});
+    return run;
+  }
+
+  async function purgeScopeCache(scope) {
+    if (!scope || scope === PERSONAL_ID) return;
+    await db.transaction("rw", db.data, db.meta, db.outbox, async () => {
+      await db.data.delete(scope);
+      await db.meta.delete(metaIdFor(scope));
+      await db.data.delete(backupIdFor(scope));
+      await db.outbox.where("scope").equals(scope).delete();
+    });
+    photoCache.clear();
+  }
+
+  async function getOutboxOps(scope = activeScope, limit = 50) {
+    if (!storageHealthy) return [];
+    const rows = await db.outbox.where("scope").equals(scope).toArray();
+    rows.sort((a, b) => a.seq - b.seq);
+    return rows.slice(0, limit);
+  }
+
+  async function ackOutboxOps(scope, seqIds = [], opIds = []) {
+    if (!seqIds.length && !opIds.length) return;
+    const mId = metaIdFor(scope);
+    await db.transaction("rw", db.outbox, db.meta, async () => {
+      if (seqIds.length) await db.outbox.bulkDelete(seqIds);
+      if (opIds.length) {
+        const curMeta = (await db.meta.get(mId)) || { id: mId };
+        const prev = Array.isArray(curMeta.ackedOpIds) ? curMeta.ackedOpIds : [];
+        curMeta.ackedOpIds = [...prev, ...opIds].slice(-250);
+        await db.meta.put(curMeta);
+      }
+    });
+  }
+
+  async function markOutboxError(seqIds = [], msg = "", nextRetryAt = 0) {
+    if (!seqIds.length) return;
+    await db.transaction("rw", db.outbox, async () => {
+      for (const seq of seqIds) {
+        const row = await db.outbox.get(seq);
+        if (row) {
+          row.retries = Number(row.retries || 0) + 1;
+          row.lastError = msg;
+          row.nextRetryAt = nextRetryAt;
+          await db.outbox.put(row);
+        }
+      }
+    });
+  }
+
+  async function applyRemoteBatch(scope, changes = [], nextCursor = 0) {
+    const mId = metaIdFor(scope);
+    let conflicts = [];
+    const work = async () => {
+      await db.transaction("rw", db.data, db.meta, db.outbox, async () => {
+        const curRow = await db.data.get(scope);
+        const curMeta = (await db.meta.get(mId)) || {};
+        const pending = await db.outbox.where("scope").equals(scope).toArray();
+        const revMap = { ...(curMeta.syncRevs || {}) };
+        const ackedSet = new Set(Array.isArray(curMeta.ackedOpIds) ? curMeta.ackedOpIds : []);
+        let nextState = curRow?.data
+          ? hydrateState(curRow.data, dayFn()).state
+          : freshStateForScope(scope);
+
+        for (const ch of changes) {
+          if (ch.opId && ackedSet.has(ch.opId)) {
+            if (ch.revision && ch.entity && ch.recordId) {
+              revMap[`${ch.entity}:${ch.recordId}`] = {
+                rev: ch.revision,
+                deleted: Boolean(ch.deletedAt || ch.action === "delete"),
+              };
+            }
+            continue;
+          }
+          // Non-echo remote change: merge safely against any still-pending local ops
+          const res = applyRemoteChangeToState(nextState, ch, pending, revMap, dayFn());
+          nextState = res.state;
+          if (ch.action === "delete" || ch.deletedAt) {
+            const obsoleteSeqs = pending
+              .filter((op) => op.entity === ch.entity && op.recordId === ch.recordId && op.action !== "delete")
+              .map((op) => op.seq);
+            if (obsoleteSeqs.length) await db.outbox.bulkDelete(obsoleteSeqs);
+          } else if (res.conflicts?.length) {
+            conflicts.push(...res.conflicts);
+            for (const c of res.conflicts) {
+              const matchingOp = pending.find(
+                (op) => op.entity === c.entity && op.recordId === c.recordId && op.fields && c.field in op.fields,
+              );
+              if (matchingOp) {
+                matchingOp.baseRevision = ch.revision;
+                if (c.field === "note" || c.field === "why") {
+                  const rec =
+                    c.entity === "daily_logs"
+                      ? nextState.days?.[c.recordId]
+                      : nextState[c.entity]?.find?.((x) => x.id === c.recordId);
+                  if (rec && typeof rec[c.field] === "string") {
+                    matchingOp.fields[c.field] = rec[c.field];
+                  }
+                }
+                await db.outbox.put(matchingOp);
+              }
+            }
+          }
+        }
+
+        const dbRev = Number.isFinite(curMeta.revision) ? curMeta.revision : 0;
+        const nextRev = dbRev + 1;
+        await db.data.put({ id: scope, data: nextState });
+        await db.meta.put({
+          ...curMeta,
+          id: mId,
+          revision: nextRev,
+          schemaVersion: SCHEMA_VERSION,
+          syncCursor: Math.max(Number(curMeta.syncCursor || 0), Number(nextCursor || 0)),
+          syncRevs: revMap,
+          updatedAt: Date.now(),
+          lastTab: tabId,
+        });
+        if (scope === activeScope) {
+          state = nextState;
+          revision = nextRev;
+        }
+      });
+      if (scope === activeScope) broadcastRev(revision, scope);
+      return { ok: true, conflicts };
+    };
+    const run = txQueue.then(work);
+    txQueue = run.catch(() => {});
+    return run;
+  }
+
+  async function getPhotoRecord(photoId) {
+    if (!photoId) return null;
+    try {
+      return (await db.photos.get(photoId)) || null;
+    } catch {
+      return null;
+    }
+  }
+
   return {
     db,
     load,
     mutate,
     savePhoto,
+    getPhotoRecord,
     getPhotoUrl,
     exportPortableBackup,
     restoreBackup,
     hasPreRestoreBackup,
     rollbackPreRestore,
     syncFromDbIfStale,
+    getScope: () => activeScope,
+    setScope,
+    getGlobalMeta,
+    setGlobalMeta,
+    getScopeMeta,
+    peekScopeState,
+    mergeFromScope,
+    purgeScopeCache,
+    getOutboxOps,
+    ackOutboxOps,
+    markOutboxError,
+    applyRemoteBatch,
     getState: () => state,
     getRevision: () => revision,
     isHealthy: () => storageHealthy,

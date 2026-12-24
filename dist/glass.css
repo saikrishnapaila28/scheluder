@@ -8359,3 +8359,148 @@ button:active {
     padding: 12px 18px max(18px, env(safe-area-inset-bottom));
   }
 }
+
+/* Phase 3: Account, Sync & PWA Install UI */
+.accountSyncBox,
+.installPwaBox {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: grid;
+  gap: 10px;
+}
+[data-mode="day"] .accountSyncBox,
+[data-mode="day"] .installPwaBox {
+  background: rgba(255, 255, 255, 0.56);
+  border-color: rgba(24, 34, 48, 0.13);
+}
+.accountSyncBox h3,
+.installPwaBox h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.96rem;
+  font-weight: 600;
+  margin: 0;
+}
+.accountSyncBox h3 svg,
+.installPwaBox h3 svg {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+.syncPill {
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  white-space: nowrap;
+}
+.syncPill.synced {
+  color: #8ee5b8;
+  border-color: #8ee5b855;
+  background: #8ee5b81e;
+}
+.syncPill.syncing,
+.syncPill.pending {
+  color: #f6cf92;
+  border-color: #f6cf9255;
+  background: #f6cf921c;
+}
+.syncPill.offline,
+.syncPill.error,
+.syncPill.auth_expired {
+  color: #ff9eb0;
+  border-color: #ff9eb055;
+  background: #ff9eb01c;
+}
+[data-mode="day"] .syncPill {
+  border-color: rgba(24, 34, 48, 0.14);
+  background: rgba(24, 34, 48, 0.06);
+  color: #263142;
+}
+[data-mode="day"] .syncPill.synced {
+  color: #15663e;
+  background: rgba(21, 102, 62, 0.12);
+}
+[data-mode="day"] .syncPill.syncing,
+[data-mode="day"] .syncPill.pending {
+  color: #7c4d0f;
+  background: rgba(180, 114, 24, 0.14);
+}
+[data-mode="day"] .syncPill.offline,
+[data-mode="day"] .syncPill.error,
+[data-mode="day"] .syncPill.auth_expired {
+  color: #9e223d;
+  background: rgba(186, 40, 68, 0.12);
+}
+.syncAuthFields,
+.syncSetupFields,
+.syncMergeChoices {
+  display: grid;
+  gap: 10px;
+}
+.syncSetupDetails summary {
+  cursor: pointer;
+  font-size: 0.84rem;
+  color: var(--muted);
+  font-weight: 500;
+  padding: 2px 0;
+}
+.syncSetupFields {
+  margin-top: 8px;
+}
+.syncGoogleBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.syncGoogleBtn svg,
+#syncNowBtn svg,
+#installPwaBtn svg {
+  width: 15px;
+  height: 15px;
+}
+.syncIdentity {
+  margin: 0;
+  font-size: 0.86rem;
+}
+.syncConflictNote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  margin: 0;
+  color: #f6cf92;
+}
+.rail .avatar {
+  position: relative;
+}
+.rail .avatar[data-sync="synced"]::after,
+.rail .avatar[data-sync="pending"]::after,
+.rail .avatar[data-sync="offline"]::after,
+.rail .avatar[data-sync="error"]::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid #161122;
+}
+.rail .avatar[data-sync="synced"]::after {
+  background: #8ee5b8;
+}
+.rail .avatar[data-sync="pending"]::after {
+  background: #f6cf92;
+}
+.rail .avatar[data-sync="offline"]::after,
+.rail .avatar[data-sync="error"]::after {
+  background: #ff8da2;
+}

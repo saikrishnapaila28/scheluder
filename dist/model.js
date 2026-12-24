@@ -625,6 +625,9 @@ function normalizeGoalRecord(g, fallbackDay) {
   if (typeof g?.photoId === "string" && g.photoId.trim()) {
     out.photoId = g.photoId.trim().slice(0, 80);
   }
+  if (typeof g?.photoPath === "string" && g.photoPath.trim()) {
+    out.photoPath = g.photoPath.trim().slice(0, 200);
+  }
   return out;
 }
 
@@ -955,3 +958,508 @@ export function seed(day) {
     })),
   };
 }
+
+// =========================================================================
+// PHASE 3: LOCAL-FIRST SYNC DIFF, FIELD MERGE, CONFLICT POLICY & TOMBSTONES
+// =========================================================================
+
+export function createSyncOpId() {
+  return `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function stableJsonEq(a, b) {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+const PROFILE_SYNC_KEYS = [
+  "profile",
+  "theme",
+  "daylight",
+  "scene",
+  "weekMode",
+  "weekModeChosen",
+  "snap15",
+  "visionMode",
+  "breathQuote",
+  "forecast",
+  "budget",
+  "activeBookId",
+  "trackerConfig",
+  "timerPrefs",
+  "audioPrefs",
+];
+
+function diffCollectionEntity(entity, prevList = [], nextList = [], revMap = {}, opts = {}) {
+  const ops = [];
+  const prevReal = new Map();
+  const nextReal = new Map();
+  for (const item of Array.isArray(prevList) ? prevList : []) {
+    if (item && item.id && !item.sample) prevReal.set(item.id, item);
+  }
+  for (const item of Array.isArray(nextList) ? nextList : []) {
+    if (item && item.id && !item.sample) nextReal.set(item.id, item);
+  }
+  const nowIso = new Date().toISOString();
+
+  for (const [id] of prevReal) {
+    if (!nextReal.has(id)) {
+      const baseRev = Number(revMap[`${entity}:${id}`]?.rev || 0);
+      ops.push({
+        opId: createSyncOpId(),
+        entity,
+        recordId: id,
+        action: "delete",
+        deletedAt: nowIso,
+        baseRevision: baseRev,
+        fields: {},
+      });
+    }
+  }
+
+  for (const [id, nextItem] of nextReal) {
+    const prevItem = prevReal.get(id);
+    const baseRev = Number(revMap[`${entity}:${id}`]?.rev || 0);
+    if (!prevItem) {
+      const { sample: _s, days: _d, photo: _p, ...clean } = nextItem;
+      ops.push({
+        opId: createSyncOpId(),
+        entity,
+        recordId: id,
+        action: "upsert",
+        baseRevision: baseRev,
+        fields: clean,
+      });
+      continue;
+    }
+    const fields = {};
+    const deltas = {};
+    for (const k of Object.keys(nextItem)) {
+      if (k === "id" || k === "sample" || k === "days" || k === "photo") continue;
+      if (!stableJsonEq(prevItem[k], nextItem[k])) {
+        if (
+          entity === "books" &&
+          k === "page" &&
+          opts.pageDeltaId === id &&
+          typeof opts.pageDeltaAmount === "number" &&
+          opts.pageDeltaAmount !== 0
+        ) {
+          deltas.page = opts.pageDeltaAmount;
+        } else {
+          fields[k] = nextItem[k];
+        }
+      }
+    }
+    if (Object.keys(fields).length || Object.keys(deltas).length) {
+      ops.push({
+        opId: createSyncOpId(),
+        entity,
+        recordId: id,
+        action: "upsert",
+        baseRevision: baseRev,
+        fields,
+        deltas,
+      });
+    }
+  }
+  return ops;
+}
+
+export function diffStateToOutboxOps(prev, next, revMap = {}, opts = {}) {
+  if (!prev || !next) return [];
+  const ops = [];
+  const nowIso = new Date().toISOString();
+
+  // 1. Planner profile / preferences (granular per changed key)
+  const profFields = {};
+  for (const k of PROFILE_SYNC_KEYS) {
+    if (!stableJsonEq(prev[k], next[k])) profFields[k] = next[k];
+  }
+  if (Object.keys(profFields).length) {
+    ops.push({
+      opId: createSyncOpId(),
+      entity: "planner_profile",
+      recordId: "main",
+      action: "upsert",
+      baseRevision: Number(revMap["planner_profile:main"]?.rev || 0),
+      fields: profFields,
+    });
+  }
+
+  // 2. Collections (tasks, habits, books, expenses, goals — skipping sample entries)
+  ops.push(...diffCollectionEntity("tasks", prev.tasks, next.tasks, revMap, opts));
+  ops.push(...diffCollectionEntity("habits", prev.habits, next.habits, revMap, opts));
+  ops.push(...diffCollectionEntity("books", prev.books, next.books, revMap, opts));
+  ops.push(...diffCollectionEntity("expenses", prev.expenses, next.expenses, revMap, opts));
+  ops.push(...diffCollectionEntity("goals", prev.goals, next.goals, revMap, opts));
+
+  // 3. Habit check-ins (habit_id|day unique rows with tombstones on uncheck)
+  const prevHabMap = new Map(
+    (Array.isArray(prev.habits) ? prev.habits : [])
+      .filter((h) => h && h.id && !h.sample)
+      .map((h) => [h.id, new Set(Array.isArray(h.days) ? h.days : [])]),
+  );
+  for (const h of Array.isArray(next.habits) ? next.habits : []) {
+    if (!h || !h.id || h.sample) continue;
+    const pDays = prevHabMap.get(h.id) || new Set();
+    const nDays = new Set(Array.isArray(h.days) ? h.days : []);
+    for (const d of nDays) {
+      if (!pDays.has(d)) {
+        const rid = `${h.id}|${d}`;
+        ops.push({
+          opId: createSyncOpId(),
+          entity: "habit_checkins",
+          recordId: rid,
+          action: "upsert",
+          baseRevision: Number(revMap[`habit_checkins:${rid}`]?.rev || 0),
+          fields: { habitId: h.id, day: d, completed: true },
+        });
+      }
+    }
+    for (const d of pDays) {
+      if (!nDays.has(d)) {
+        const rid = `${h.id}|${d}`;
+        ops.push({
+          opId: createSyncOpId(),
+          entity: "habit_checkins",
+          recordId: rid,
+          action: "upsert",
+          deletedAt: nowIso,
+          baseRevision: Number(revMap[`habit_checkins:${rid}`]?.rev || 0),
+          fields: { habitId: h.id, day: d, completed: false },
+        });
+      }
+    }
+  }
+
+  // 4. Daily logs
+  const dayKeys = new Set([
+    ...Object.keys(prev.days || {}),
+    ...Object.keys(next.days || {}),
+  ]);
+  const dayFieldsKeys = [
+    "water",
+    "waterGoal",
+    "sleep",
+    "mood",
+    "tags",
+    "note",
+    "breath",
+    "pomodoros",
+    "catPets",
+  ];
+  for (const d of dayKeys) {
+    const pd = prev.days?.[d] || {};
+    const nd = next.days?.[d] || {};
+    const baseRev = Number(revMap[`daily_logs:${d}`]?.rev || 0);
+    const fields = {};
+    const deltas = {};
+    for (const k of dayFieldsKeys) {
+      if (!stableJsonEq(pd[k], nd[k])) {
+        if (k === "water" && typeof opts.waterDeltaDay === "string" && opts.waterDeltaDay === d) {
+          const delta = Number(nd.water || 0) - Number(pd.water || 0);
+          if (delta !== 0) deltas.water = delta;
+        } else if (k === "breath" && typeof opts.breathDeltaDay === "string" && opts.breathDeltaDay === d) {
+          const delta = Number(nd.breath || 0) - Number(pd.breath || 0);
+          if (delta > 0) deltas.breath = delta;
+        } else {
+          fields[k] = nd[k] === undefined ? null : nd[k];
+        }
+      }
+    }
+    if (Object.keys(fields).length || Object.keys(deltas).length) {
+      ops.push({
+        opId: createSyncOpId(),
+        entity: "daily_logs",
+        recordId: d,
+        action: "upsert",
+        baseRevision: baseRev,
+        fields,
+        deltas,
+      });
+    }
+  }
+
+  // 4b. Idempotent completed focus sessions (top-level array with unique session id)
+  const prevCompIds = new Set(
+    (Array.isArray(prev.completedPomodoros) ? prev.completedPomodoros : [])
+      .map((p) => p?.id)
+      .filter(Boolean),
+  );
+  for (const p of Array.isArray(next.completedPomodoros) ? next.completedPomodoros : []) {
+    if (!p?.id || prevCompIds.has(p.id)) continue;
+    ops.push({
+      opId: createSyncOpId(),
+      entity: "completed_pomodoros",
+      recordId: p.id,
+      action: "upsert",
+      baseRevision: 0,
+      fields: {
+        startedDay: p.startedDay || "",
+        mode: p.mode || "focus",
+        minutes: Number(p.minutes || 25),
+        taskId: p.taskId || "",
+        completedAt: Number(p.completedAt || Date.now()),
+      },
+    });
+  }
+
+  // 5. Weekly resets
+  const resetKeys = new Set([
+    ...Object.keys(prev.reset || {}),
+    ...Object.keys(next.reset || {}),
+  ]);
+  for (const wk of resetKeys) {
+    const pr = prev.reset?.[wk] || {};
+    const nr = next.reset?.[wk] || {};
+    if (!stableJsonEq(pr, nr)) {
+      const allKeys = new Set([...Object.keys(pr), ...Object.keys(nr)]);
+      const fields = {};
+      for (const fk of allKeys) {
+        if (!stableJsonEq(pr[fk], nr[fk])) fields[fk] = nr[fk] ?? "";
+      }
+      if (Object.keys(fields).length) {
+        ops.push({
+          opId: createSyncOpId(),
+          entity: "weekly_resets",
+          recordId: wk,
+          action: "upsert",
+          baseRevision: Number(revMap[`weekly_resets:${wk}`]?.rev || 0),
+          fields,
+        });
+      }
+    }
+  }
+
+  return ops;
+}
+
+export function summarizeLocalDataForMerge(state) {
+  const s = state || {};
+  const tasks = (s.tasks || []).filter((t) => t && !t.sample).length;
+  const habits = (s.habits || []).filter((h) => h && !h.sample).length;
+  const checkins = (s.habits || [])
+    .filter((h) => h && !h.sample)
+    .reduce((sum, h) => sum + (Array.isArray(h.days) ? h.days.length : 0), 0);
+  const days = Object.keys(s.days || {}).filter((k) => {
+    const d = s.days[k];
+    return d && (d.water || d.sleep != null || d.mood != null || d.note || d.breath || (d.tags || []).length || d.pomodoros);
+  }).length;
+  const books = (s.books || []).length;
+  const expenses = (s.expenses || []).length;
+  const goals = (s.goals || []).length;
+  const resets = Object.keys(s.reset || {}).length;
+  const pomodoros = (s.completedPomodoros || []).length;
+  const photos = (s.goals || []).filter((g) => g && (g.photoId || g.photo)).length;
+  return {
+    tasks,
+    habits,
+    checkins,
+    days,
+    books,
+    expenses,
+    goals,
+    resets,
+    pomodoros,
+    photos,
+    total: tasks + habits + checkins + days + books + expenses + goals + resets + pomodoros,
+  };
+}
+
+export function mergePlannerStates(baseState, incomingState, dayFallback = "") {
+  const base = hydrateState(baseState, dayFallback).state;
+  const inc = hydrateState(incomingState, dayFallback).state;
+
+  const mergeById = (arrA, arrB) => {
+    const map = new Map();
+    for (const item of arrA || []) if (item?.id) map.set(item.id, structuredClone(item));
+    for (const item of arrB || []) {
+      if (!item?.id || item.sample) continue;
+      if (!map.has(item.id)) {
+        map.set(item.id, structuredClone(item));
+      } else {
+        const cur = map.get(item.id);
+        if (cur.sample) {
+          map.set(item.id, structuredClone(item));
+        } else if (Array.isArray(cur.days) || Array.isArray(item.days)) {
+          cur.days = [...new Set([...(cur.days || []), ...(item.days || [])])].sort();
+        }
+      }
+    }
+    return [...map.values()];
+  };
+
+  base.tasks = mergeById(base.tasks, inc.tasks);
+  base.habits = mergeById(base.habits, inc.habits);
+  base.books = mergeById(base.books, inc.books);
+  base.expenses = mergeById(base.expenses, inc.expenses);
+  base.goals = mergeById(base.goals, inc.goals);
+
+  for (const [d, incDay] of Object.entries(inc.days || {})) {
+    const cur = base.days[d] || {};
+    if (Number(incDay.water || 0) > Number(cur.water || 0)) cur.water = incDay.water;
+    if (Number(incDay.breath || 0) > Number(cur.breath || 0)) cur.breath = incDay.breath;
+    if (Number(incDay.pomodoros || 0) > Number(cur.pomodoros || 0)) cur.pomodoros = incDay.pomodoros;
+    if (cur.sleep == null && incDay.sleep != null) cur.sleep = incDay.sleep;
+    if (cur.mood == null && incDay.mood != null) cur.mood = incDay.mood;
+    if (incDay.waterGoal != null && cur.waterGoal == null) cur.waterGoal = incDay.waterGoal;
+    const mergedTags = [...new Set([...(cur.tags || []), ...(incDay.tags || [])])];
+    if (mergedTags.length) cur.tags = mergedTags;
+    if (!cur.note && incDay.note) cur.note = incDay.note;
+    else if (cur.note && incDay.note && cur.note !== incDay.note) {
+      cur.note = `${cur.note}\n${incDay.note}`;
+    }
+    base.days[d] = cur;
+  }
+
+  const seenPomo = new Set((base.completedPomodoros || []).map((p) => p.id));
+  for (const p of inc.completedPomodoros || []) {
+    if (p?.id && !seenPomo.has(p.id)) {
+      seenPomo.add(p.id);
+      base.completedPomodoros.push(structuredClone(p));
+    }
+  }
+
+  for (const [wk, r] of Object.entries(inc.reset || {})) {
+    if (!base.reset[wk]) base.reset[wk] = structuredClone(r);
+  }
+  return hydrateState(base, dayFallback).state;
+}
+
+export function applyRemoteChangeToState(state, change, pendingOps = [], revMap = {}, dayFallback = "") {
+  const s = state;
+  const conflicts = [];
+  const { entity, recordId, action, payload = {}, deletedAt, revision = 1 } = change || {};
+  if (!entity || !recordId) return { state: s, conflicts };
+
+  const key = `${entity}:${recordId}`;
+  const prevEntry = revMap[key];
+  const pendingForRec = (pendingOps || []).filter(
+    (op) => op && op.entity === entity && op.recordId === recordId,
+  );
+  const pendingFields = new Set();
+  for (const op of pendingForRec) {
+    for (const k of Object.keys(op.fields || {})) pendingFields.add(k);
+  }
+
+  // Tombstone protection: deletion wins and prevents stale device resurrection
+  if (action === "delete" || deletedAt) {
+    revMap[key] = { rev: revision, deleted: true };
+    if (entity === "tasks") s.tasks = s.tasks.filter((x) => x.id !== recordId);
+    else if (entity === "habits") s.habits = s.habits.filter((x) => x.id !== recordId);
+    else if (entity === "books") s.books = s.books.filter((x) => x.id !== recordId);
+    else if (entity === "expenses") s.expenses = s.expenses.filter((x) => x.id !== recordId);
+    else if (entity === "goals") s.goals = s.goals.filter((x) => x.id !== recordId);
+    else if (entity === "habit_checkins") {
+      const [hid, day] = recordId.split("|");
+      const h = s.habits.find((x) => x.id === hid);
+      if (h) h.days = (h.days || []).filter((d) => d !== day);
+    } else if (entity === "weekly_resets") {
+      delete s.reset[recordId];
+    }
+    return { state: s, conflicts };
+  }
+
+  if (prevEntry?.deleted && prevEntry.rev >= revision) {
+    return { state: s, conflicts };
+  }
+  revMap[key] = { rev: revision, deleted: false };
+
+  const applyFieldWithConflict = (targetObj, fieldKey, incomingVal, preserveText = false) => {
+    if (pendingFields.has(fieldKey) && !stableJsonEq(targetObj[fieldKey], incomingVal)) {
+      const pendingOp = pendingForRec.find((op) => Object.prototype.hasOwnProperty.call(op.fields || {}, fieldKey));
+      if (pendingOp && Number(pendingOp.baseRevision || 0) < revision) {
+        conflicts.push({
+          entity,
+          recordId,
+          field: fieldKey,
+          localValue: targetObj[fieldKey],
+          remoteValue: incomingVal,
+          ts: Date.now(),
+        });
+        if (preserveText && typeof targetObj[fieldKey] === "string" && typeof incomingVal === "string") {
+          targetObj[fieldKey] = `${incomingVal}\n\n[Local edit kept]\n${targetObj[fieldKey]}`;
+          return;
+        }
+        targetObj[fieldKey] = incomingVal;
+      }
+      return;
+    }
+    if (incomingVal === null) delete targetObj[fieldKey];
+    else targetObj[fieldKey] = incomingVal;
+  };
+
+  if (entity === "planner_profile") {
+    for (const k of PROFILE_SYNC_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(payload, k)) {
+        applyFieldWithConflict(s, k, payload[k]);
+      }
+    }
+  } else if (["tasks", "habits", "books", "expenses", "goals"].includes(entity)) {
+    const list = s[entity];
+    let rec = list.find((x) => x.id === recordId);
+    if (!rec) {
+      rec = { id: recordId, ...(entity === "habits" ? { days: [] } : {}) };
+      list.push(rec);
+    }
+    delete rec.sample;
+    for (const [k, v] of Object.entries(payload)) {
+      if (k === "_deltas" || k === "sample" || k === "days") continue;
+      applyFieldWithConflict(rec, k, v, k === "note" || k === "why");
+    }
+    if (payload._deltas && typeof payload._deltas.page === "number" && entity === "books") {
+      rec.page = Math.max(0, Math.min(rec.total || 9999, Number(rec.page || 0) + payload._deltas.page));
+    }
+  } else if (entity === "habit_checkins") {
+    const hid = payload.habitId || recordId.split("|")[0];
+    const day = payload.day || recordId.split("|")[1];
+    const h = s.habits.find((x) => x.id === hid);
+    if (h && day) {
+      h.days = Array.isArray(h.days) ? h.days : [];
+      if (payload.completed !== false) {
+        if (!h.days.includes(day)) h.days.push(day);
+      } else {
+        h.days = h.days.filter((d) => d !== day);
+      }
+    }
+  } else if (entity === "daily_logs") {
+    const d = s.days[recordId] || {};
+    s.days[recordId] = d;
+    if (payload._deltas && typeof payload._deltas.water === "number") {
+      d.water = Math.max(0, Math.min(99, Number(d.water || 0) + payload._deltas.water));
+    } else if (Object.prototype.hasOwnProperty.call(payload, "water")) {
+      applyFieldWithConflict(d, "water", payload.water);
+    }
+    if (payload._deltas && typeof payload._deltas.breath === "number") {
+      d.breath = Math.max(0, Math.min(240, Number(d.breath || 0) + payload._deltas.breath));
+    } else if (Object.prototype.hasOwnProperty.call(payload, "breath")) {
+      applyFieldWithConflict(d, "breath", payload.breath);
+    }
+    for (const k of ["waterGoal", "sleep", "mood", "tags", "note", "pomodoros", "catPets"]) {
+      if (Object.prototype.hasOwnProperty.call(payload, k)) {
+        applyFieldWithConflict(d, k, payload[k], k === "note");
+      }
+    }
+  } else if (entity === "completed_pomodoros") {
+    s.completedPomodoros = Array.isArray(s.completedPomodoros) ? s.completedPomodoros : [];
+    if (!s.completedPomodoros.some((p) => p?.id === recordId)) {
+      s.completedPomodoros.push({
+        id: recordId,
+        startedDay: payload.startedDay || dayFallback,
+        mode: payload.mode || "focus",
+        minutes: Number(payload.minutes || 25),
+        completedAt: Number(payload.completedAt || Date.now()),
+        ...(payload.taskId ? { taskId: payload.taskId } : {}),
+      });
+    }
+  } else if (entity === "weekly_resets") {
+    const wk = s.reset[recordId] || {};
+    s.reset[recordId] = wk;
+    for (const [k, v] of Object.entries(payload)) {
+      if (k === "_deltas") continue;
+      applyFieldWithConflict(wk, k, v, true);
+    }
+  }
+
+  return { state: hydrateState(s, dayFallback).state, conflicts };
+}
+

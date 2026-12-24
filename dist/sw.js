@@ -1,34 +1,44 @@
-const CACHE = "daybloom-v23",
-  shell = [
-    "./",
-    "./index.html",
-    "./style.css",
-    "./glass.css",
-    "./scene.js",
-    "./store.js",
-    "./audio.js",
-    "./assets/pond-day.webp",
-    "./assets/pond.webp",
-    "./assets/meadow-day.webp",
-    "./assets/meadow.webp",
-    "./assets/serif.woff2",
-    "./app.js",
-    "./model.js",
-    "./assets/vendor.js",
-    "./assets/dm-sans.woff2",
-    "./assets/bloom.svg",
-    "./assets/icon192.png",
-    "./assets/icon512.png",
-    "./manifest.webmanifest",
-  ];
-self.addEventListener("install", (e) =>
+const CACHE = "daybloom-v24";
+const shell = [
+  "./",
+  "./index.html",
+  "./style.css",
+  "./glass.css",
+  "./scene.js",
+  "./store.js",
+  "./sync.js",
+  "./audio.js",
+  "./assets/pond-day.webp",
+  "./assets/pond.webp",
+  "./assets/meadow-day.webp",
+  "./assets/meadow.webp",
+  "./assets/serif.woff2",
+  "./app.js",
+  "./model.js",
+  "./assets/vendor.js",
+  "./assets/dm-sans.woff2",
+  "./assets/bloom.svg",
+  "./assets/icon192.png",
+  "./assets/icon512.png",
+  "./manifest.webmanifest",
+];
+
+self.addEventListener("install", (e) => {
   e.waitUntil(
-    caches
-      .open(CACHE)
-      .then((c) => c.addAll(shell))
-      .then(() => self.skipWaiting()),
-  ),
-);
+    caches.open(CACHE).then((c) => c.addAll(shell)).then(() => {
+      // Only activate immediately on first install (no active controller yet);
+      // updates wait safely so active forms, outbox & timers are never interrupted.
+      if (!self.registration.active) return self.skipWaiting();
+    }),
+  );
+});
+
+self.addEventListener("message", (e) => {
+  if (e.data && e.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener("activate", (e) =>
   e.waitUntil(
     caches
@@ -43,14 +53,29 @@ self.addEventListener("activate", (e) =>
       .then(() => self.clients.claim()),
   ),
 );
-self.addEventListener("fetch", (e) => {
+
+function isStaticShellRequest(req) {
+  if (req.method !== "GET") return false;
+  if (req.headers.has("authorization") || req.headers.has("apikey")) return false;
+  const u = new URL(req.url);
+  if (u.origin !== self.location.origin) return false;
+  // Never cache Supabase API, auth callbacks, storage URLs, or runtime config overrides
   if (
-    e.request.method !== "GET" ||
-    !shell.some(
-      (p) => new URL(p, self.registration.scope).href === e.request.url,
-    )
-  )
-    return;
+    u.pathname.includes("/auth/") ||
+    u.pathname.includes("/rest/") ||
+    u.pathname.includes("/storage/") ||
+    u.pathname.endsWith("/config.js")
+  ) {
+    return false;
+  }
+  return shell.some((p) => {
+    const abs = new URL(p, self.registration.scope);
+    return abs.origin === u.origin && abs.pathname === u.pathname;
+  });
+}
+
+self.addEventListener("fetch", (e) => {
+  if (!isStaticShellRequest(e.request)) return;
   e.respondWith(
     fetch(e.request)
       .then(async (r) => {
@@ -60,6 +85,6 @@ self.addEventListener("fetch", (e) => {
         }
         return r;
       })
-      .catch(() => caches.match(e.request)),
+      .catch(() => caches.match(e.request, { ignoreSearch: true })),
   );
 });
