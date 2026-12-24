@@ -8391,6 +8391,13 @@ button:active {
   height: 16px;
   color: var(--accent);
 }
+.accountSyncBox strong,
+.installPwaBox strong,
+.syncMergeDialog strong {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 600;
+}
 .syncPill {
   font-size: 0.74rem;
   font-weight: 600;

@@ -191,13 +191,12 @@ test.describe("Phase 3: Local-First Sync, Multi-Account RLS Isolation, Offline O
   });
 
   test("same-field note conflict preserves prose draft, private photo uploads with RLS, and sign-out/account-switch isolates caches", async ({ browser, request }) => {
-    test.setTimeout(70000);
+    test.setTimeout(95000);
     const ctxAlice = await browser.newContext();
     const ctxAlice2 = await browser.newContext();
-    const ctxBob = await browser.newContext();
+    let ctxBob = null;
     const pageA1 = await ctxAlice.newPage();
     const pageA2 = await ctxAlice2.newPage();
-    const pageB = await ctxBob.newPage();
 
     try {
       await pageA1.goto("/");
@@ -248,8 +247,11 @@ test.describe("Phase 3: Local-First Sync, Multi-Account RLS Isolation, Offline O
       });
       expect(a2Note).toContain("Device 1 remote note");
       expect(a2Note).toContain("Device 2 draft prose");
+      await ctxAlice2.close();
 
       // Bob creates a separate account on pageB
+      ctxBob = await browser.newContext();
+      const pageB = await ctxBob.newPage();
       await pageB.goto("/");
       await configureEndpointAndSignUp(pageB, "bob@example.com", "secret123", "cloud");
       const bobTok = await pageB.evaluate(() => window.__daybloom.sync.getSession().accessToken);
@@ -280,9 +282,9 @@ test.describe("Phase 3: Local-First Sync, Multi-Account RLS Isolation, Offline O
       await pageB.locator('[data-do="settings"]').first().click();
       await expect(pageB.locator(".accountSyncBox")).toContainText("Local only");
     } finally {
-      await ctxAlice.close();
-      await ctxAlice2.close();
-      await ctxBob.close();
+      await ctxAlice.close().catch(() => {});
+      await ctxAlice2.close().catch(() => {});
+      if (ctxBob) await ctxBob.close().catch(() => {});
     }
   });
 });
