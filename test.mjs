@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import {
+  SCHEMA_VERSION,
   interpret,
   analyzeCapture,
   snapMinutes,
@@ -9,6 +11,8 @@ import {
   monday,
   add,
   seed,
+  hydrateState,
+  validateAndMigrateBackup,
 } from "./dist/model.js";
 const day = "2026-12-23";
 assert.deepEqual(interpret("dentist Friday 3pm", day), {
@@ -70,4 +74,83 @@ const ambDate = analyzeCapture("dentist Friday 3pm", day);
 assert.equal(ambDate.ambiguous, true);
 assert.equal(ambDate.primary.time, "15:00");
 assert.equal(ambDate.candidates.some((c) => c.label === "Keep exact text"), true);
-console.log("All 26 checks passed.");
+
+// Schema migration & validation checks
+const legacyFixture = JSON.parse(
+  fs.readFileSync(new URL("./tests/fixtures/legacy-no-flower.json", import.meta.url), "utf8"),
+);
+const legacyRes = validateAndMigrateBackup(legacyFixture, day);
+assert.equal(legacyRes.ok, true);
+assert.equal(legacyRes.state.schemaVersion, SCHEMA_VERSION);
+assert.equal("flower" in legacyRes.state.habits[0], false);
+assert.deepEqual(legacyRes.state.goals[0].milestones, [
+  { text: "Practice 15m daily", done: false },
+]);
+assert.deepEqual(legacyRes.state.trackerConfig.waterGoal, 8);
+assert.deepEqual(legacyRes.state.timerPrefs, {
+  focus: 25,
+  short: 5,
+  long: 15,
+  breathMinutes: 1,
+});
+
+const currentFixture = JSON.parse(
+  fs.readFileSync(new URL("./tests/fixtures/current-synthetic.json", import.meta.url), "utf8"),
+);
+const currentRes = validateAndMigrateBackup(currentFixture, day);
+assert.equal(currentRes.ok, true);
+assert.equal(currentRes.state.books.length >= 1, true);
+
+// Sanitize malformed tags cleanly without dropping content
+const hydratedMalformed = hydrateState(
+  {
+    ...legacyFixture,
+    days: {
+      "2026-12-23": { mood: 3, tags: "Calm, Focused, Calm" },
+      "2026-12-22": { mood: 2, tags: 999 },
+    },
+  },
+  day,
+);
+assert.deepEqual(hydratedMalformed.state.days["2026-12-23"].tags, ["Calm", "Focused"]);
+assert.equal(hydratedMalformed.state.days["2026-12-22"].tags, undefined);
+
+// Actionable validation failures
+assert.equal(validateAndMigrateBackup(null, day).ok, false);
+assert.equal(
+  validateAndMigrateBackup({ ...legacyFixture, schemaVersion: SCHEMA_VERSION + 1 }, day).ok,
+  false,
+);
+assert.equal(
+  validateAndMigrateBackup({ ...legacyFixture, profile: "   " }, day).ok,
+  false,
+);
+assert.equal(
+  validateAndMigrateBackup(
+    { ...legacyFixture, days: { "2026-02-31": { water: 1 } } },
+    day,
+  ).ok,
+  false,
+);
+assert.equal(
+  validateAndMigrateBackup(
+    {
+      ...legacyFixture,
+      books: [{ id: "b1", title: "Bad", page: 50, total: 20 }],
+    },
+    day,
+  ).ok,
+  false,
+);
+assert.equal(
+  validateAndMigrateBackup(
+    {
+      ...legacyFixture,
+      goals: [{ id: "g1", title: "X", photo: "javascript:alert(1)" }],
+    },
+    day,
+  ).ok,
+  false,
+);
+
+console.log("All schema & model checks passed.");

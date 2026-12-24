@@ -9,8 +9,10 @@ import {
   startScene,
   syncCursorHost,
 } from "./scene.js";
-import { draw, Dexie } from "./assets/vendor.js";
+import { draw } from "./assets/vendor.js";
+import { createStore } from "./store.js";
 import {
+  SCHEMA_VERSION,
   key,
   date,
   add,
@@ -23,6 +25,7 @@ import {
   formatMinutesTime,
   streak,
   seed,
+  validateAndMigrateBackup,
 } from "./model.js";
 
 const $ = (s, root = document) => root.querySelector(s),
@@ -148,12 +151,15 @@ function completePomoSession(manual = false) {
   pomo.timer = 0;
   pomo.running = false;
   if (pomo.mode === "focus") {
-    const d = getDay();
-    d.pomodoros = (d.pomodoros || 0) + 1;
-    save();
+    const targetDay = day;
+    mutateState("Complete focus session", (draft) => {
+      const dd = (draft.days[targetDay] ??= {});
+      dd.pomodoros = (dd.pomodoros || 0) + 1;
+    });
+    const dCount = (state.days[targetDay]?.pomodoros || 0);
     playSoftSound("bell");
     notify(manual ? "Focus session logged (+15 XP)" : "Focus session complete! Take a short break.");
-    pomo.mode = d.pomodoros % 4 === 0 ? "long" : "short";
+    pomo.mode = dCount % 4 === 0 ? "long" : "short";
   } else {
     playSoftSound("bell");
     notify("Break finished · Ready to focus");
@@ -201,23 +207,36 @@ function setPomoMode(mode) {
 const undoStack = [];
 const MAX_UNDO = 25;
 
-const db = new Dexie("daybloom-v1");
-db.version(1).stores({ data: "id" });
-let state;
-try {
-  state = (await db.data.get("personal"))?.data;
-} catch {
-  storage = false;
-}
-state ??= seed(day);
-
-const save = () =>
-  storage &&
-  db.data.put({ id: "personal", data: state }).catch(() => {
+const store = createStore({
+  dayFn: today,
+  onRemoteSync: (nextState, _rev, { rebased } = {}) => {
+    state = nextState;
+    applyMode();
+    if (!modal.open) render();
+    if (rebased) {
+      announce("Merged recent changes from another tab");
+    }
+  },
+  onStorageError: (errMsg) => {
     storage = false;
-    notify("Storage unavailable. Export a backup in Settings.");
+    notify("Storage unavailable: " + errMsg + ". Export a backup in Settings.");
+  },
+});
+
+const boot = await store.load();
+let state = boot.state;
+storage = boot.storageHealthy;
+
+function mutateState(label, mutatorFn, opts = {}) {
+  const promise = store.mutate(label, mutatorFn, {
+    fallbackDay: today(),
+    ...opts,
   });
-save();
+  state = store.getState();
+  return promise;
+}
+
+const save = () => store.flush();
 
 const esc = (s) =>
   String(s ?? "")
@@ -285,33 +304,44 @@ function announce(msg) {
   });
 }
 
-function pushUndo(label) {
-  try {
-    undoStack.push({
-      snapshot: structuredClone(state),
-      day,
-      label,
-    });
-    if (undoStack.length > MAX_UNDO) undoStack.shift();
-  } catch {
-    // Fallback clone for environments without structuredClone
-    undoStack.push({
-      snapshot: JSON.parse(JSON.stringify(state)),
-      day,
-      label,
-    });
-    if (undoStack.length > MAX_UNDO) undoStack.shift();
-  }
+function pushScopedUndo(label, undoMutatorFn, extra = {}) {
+  undoStack.push({
+    day,
+    label,
+    undoMutatorFn,
+    ...extra,
+  });
+  if (undoStack.length > MAX_UNDO) undoStack.shift();
 }
 
-function performUndo() {
+function pushUndo(label) {
+  const snap = structuredClone(state);
+  pushScopedUndo(label, (draft) => {
+    Object.assign(draft, snap);
+  });
+}
+
+async function performUndo() {
   const entry = undoStack.pop();
   if (!entry) return notify("Nothing to undo");
-  state = entry.snapshot;
+  if (entry.isRestoreRollback) {
+    const res = await store.rollbackPreRestore();
+    if (!res.ok) return notify(res.error || "Could not revert restored backup");
+    state = store.getState();
+    day = entry.day || today();
+    kbGrab = null;
+    applyMode();
+    render();
+    notify("Undone · " + entry.label);
+    announce("Undone " + entry.label);
+    return;
+  }
+  await mutateState("Undo " + entry.label, entry.undoMutatorFn);
+  state = store.getState();
   day = entry.day;
   kbGrab = null;
+  applyMode();
   render();
-  save();
   notify("Undone · " + entry.label);
   announce("Undone " + entry.label);
 }
@@ -1087,7 +1117,9 @@ function showCelebration(title, subtitle) {
 }
 
 function toggleDaylightInPlace(isDay) {
-  state.daylight = isDay;
+  mutateState("Toggle daylight", (draft) => {
+    draft.daylight = isDay;
+  });
   applyMode();
   const heroEl = $(".hero");
   if (!heroEl) return render();
@@ -1106,7 +1138,6 @@ function toggleDaylightInPlace(isDay) {
     const h1 = $(".greeting h1", heroEl);
     if (h1) h1.textContent = greetingText();
   }
-  save();
 }
 
 function patchWaterInPlace(before, after) {
@@ -1170,7 +1201,6 @@ function patchWaterInPlace(before, after) {
   }
 
   syncTodayState("water");
-  save();
   return true;
 }
 
@@ -1193,7 +1223,6 @@ function patchTaskInPlace(taskId) {
   const countEl = $(".tasks .count");
   if (countEl) countEl.textContent = `${done} of ${list.length} done`;
   if (view === "today") syncTodayState();
-  save();
   return true;
 }
 
@@ -1204,27 +1233,41 @@ function patchMoodInPlace(moodIdx) {
     el.setAttribute("aria-pressed", String(selected));
   });
   if (view === "today") syncTodayState("mood");
-  save();
 }
 
 function patchMoodTagInPlace(tag) {
-  const d = getDay();
-  const cur = Array.isArray(d.tags) ? [...d.tags] : [];
+  const targetDay = day;
+  const cur = Array.isArray(getDay().tags) ? [...getDay().tags] : [];
   const has = cur.includes(tag);
-  d.tags = has ? cur.filter((x) => x !== tag) : [...cur, tag];
+  const prevTags = [...cur];
+  pushScopedUndo("Mood tag", (draft) => {
+    const dd = (draft.days[targetDay] ??= {});
+    if (prevTags.length) dd.tags = [...prevTags];
+    else delete dd.tags;
+  });
+  mutateState("Mood tag", (draft) => {
+    const dd = (draft.days[targetDay] ??= {});
+    const list = Array.isArray(dd.tags) ? [...dd.tags] : [];
+    dd.tags = has
+      ? list.filter((x) => x !== tag)
+      : list.includes(tag)
+        ? list
+        : [...list, tag];
+  });
   document.querySelectorAll(`.moodTag[data-id="${tag}"]`).forEach((el) => {
     el.classList.toggle("selected", !has);
     el.setAttribute("aria-pressed", String(!has));
   });
-  save();
 }
 
 function petMeadowCat() {
   const cat = $(".meadowCat");
   if (!cat) return;
-  const d = getDay();
-  d.catPets = (d.catPets || 0) + 1;
-  save();
+  const targetDay = day;
+  mutateState("Pet meadow cat", (draft) => {
+    const dd = (draft.days[targetDay] ??= {});
+    dd.catPets = (dd.catPets || 0) + 1;
+  });
   playSoftSound("cat");
 
   const line = CAT_REACTIONS[catReactionIdx % CAT_REACTIONS.length];
@@ -1578,11 +1621,13 @@ function initSleep() {
   const root = $(".night");
   if (!root) return;
   let dragging = false;
-  let undoRecorded = false;
-  function change(v) {
+  let dragVal = null;
+  let prevSleep = getDay().sleep ?? null;
+  function changeVisual(v) {
     const next = Math.max(0, Math.min(12, Math.round(v * 4) / 4));
-    getDay().sleep = next;
+    dragVal = next;
     updateSleepVisual(next);
+    return next;
   }
   function drag(e) {
     if (!dragging) return;
@@ -1591,15 +1636,14 @@ function initSleep() {
       Math.max(0, r.top + (r.width * 117) / 270 - e.clientY),
       e.clientX - r.left - r.width / 2,
     );
-    change(Math.round((1 - a / Math.PI) * 48) / 4);
+    changeVisual(Math.round((1 - a / Math.PI) * 48) / 4);
   }
   root.onpointerdown = (e) => {
     e.preventDefault();
     dragging = true;
+    prevSleep = getDay().sleep ?? null;
+    dragVal = prevSleep;
     root.classList.add("dragging");
-    undoRecorded = false;
-    pushUndo("Sleep change");
-    undoRecorded = true;
     root.setPointerCapture(e.pointerId);
     drag(e);
   };
@@ -1608,9 +1652,20 @@ function initSleep() {
     if (!dragging) return;
     dragging = false;
     root.classList.remove("dragging");
+    if (dragVal == null) return;
+    const targetDay = day;
+    const committedSleep = dragVal;
+    const savedPrev = prevSleep;
+    pushScopedUndo("Sleep change", (draft) => {
+      const dd = (draft.days[targetDay] ??= {});
+      if (savedPrev == null) delete dd.sleep;
+      else dd.sleep = savedPrev;
+    });
+    mutateState("Sleep change", (draft) => {
+      (draft.days[targetDay] ??= {}).sleep = committedSleep;
+    });
     syncTodayState("sleep");
-    save();
-    if (undoRecorded) notify("Sleep · " + displayTime(getDay().sleep), { undo: true });
+    notify("Sleep · " + displayTime(committedSleep), { undo: true });
   };
   root.onkeydown = (e) => {
     const stepMap = {
@@ -1623,14 +1678,22 @@ function initSleep() {
     };
     if (e.key in stepMap || e.key === "Home" || e.key === "End") {
       e.preventDefault();
-      pushUndo("Sleep change");
-      const cur = getDay().sleep ?? 7;
-      const next =
+      const targetDay = day;
+      const savedPrev = getDay().sleep ?? null;
+      const cur = savedPrev ?? 7;
+      const rawNext =
         e.key === "Home" ? 0 : e.key === "End" ? 12 : cur + stepMap[e.key];
-      change(next);
+      const next = changeVisual(rawNext);
+      pushScopedUndo("Sleep change", (draft) => {
+        const dd = (draft.days[targetDay] ??= {});
+        if (savedPrev == null) delete dd.sleep;
+        else dd.sleep = savedPrev;
+      });
+      mutateState("Sleep change", (draft) => {
+        (draft.days[targetDay] ??= {}).sleep = next;
+      });
       syncTodayState("sleep");
-      save();
-      notify("Sleep · " + displayTime(getDay().sleep), { undo: true });
+      notify("Sleep · " + displayTime(next), { undo: true });
     }
   };
 }
@@ -1981,14 +2044,30 @@ function initTimeGrid() {
       const moved =
         cur.task.day !== cur.target.day || cur.task.time !== cur.target.time;
       if (moved) {
-        pushUndo("Reschedule " + cur.task.title);
-        cur.task.day = cur.target.day;
-        cur.task.time = cur.target.time;
-        cur.task.sample = false;
+        const tid = cur.task.id;
+        const prevDay = cur.task.day;
+        const prevTime = cur.task.time;
+        const prevSample = !!cur.task.sample;
+        const nextDay = cur.target.day;
+        const nextTime = cur.target.time;
+        pushScopedUndo("Reschedule " + cur.task.title, (draft) => {
+          const tx = draft.tasks.find((x) => x.id === tid);
+          if (!tx) return;
+          tx.day = prevDay;
+          tx.time = prevTime;
+          tx.sample = prevSample;
+        });
+        mutateState("Reschedule " + cur.task.title, (draft) => {
+          const tx = draft.tasks.find((x) => x.id === tid);
+          if (!tx) return false;
+          tx.day = nextDay;
+          tx.time = nextTime;
+          tx.sample = false;
+        });
         // Suppress the trailing click on editTask after dragging
         main.dataset.suppressClick = String(Date.now() + 260);
         finish(
-          `Moved to ${fmt(cur.task.day, { weekday: "short", day: "numeric" })} · ${timeLabel(cur.task.time)}`,
+          `Moved to ${fmt(nextDay, { weekday: "short", day: "numeric" })} · ${timeLabel(nextTime)}`,
           { undo: true },
         );
       }
@@ -2028,26 +2107,47 @@ main.ondrop = (e) => {
     (t) => t.id === e.dataTransfer.getData("text/plain"),
   );
   if (!task) return;
-  pushUndo("Move " + task.title);
+  const tid = task.id;
+  const prevDay = task.day;
+  const prevTime = task.time;
+  const prevSample = !!task.sample;
+  pushScopedUndo("Move " + task.title, (draft) => {
+    const tx = draft.tasks.find((x) => x.id === tid);
+    if (!tx) return;
+    tx.day = prevDay;
+    tx.time = prevTime;
+    tx.sample = prevSample;
+  });
   if (tgCol) {
     const scroll = $(".timegridScroll");
     const startH = +(scroll?.dataset.startH || 6);
     const hourPx = +(scroll?.dataset.hourPx || 58);
     const r = tgCol.getBoundingClientRect();
     const rawMins = startH * 60 + (Math.max(0, e.clientY - r.top) / hourPx) * 60;
-    task.day = tgCol.dataset.tgDay;
-    task.time = snapMinutes(rawMins, snap15() ? 15 : 5);
-    task.sample = false;
+    const nextDay = tgCol.dataset.tgDay;
+    const nextTime = snapMinutes(rawMins, snap15() ? 15 : 5);
+    mutateState("Move " + task.title, (draft) => {
+      const tx = draft.tasks.find((x) => x.id === tid);
+      if (!tx) return false;
+      tx.day = nextDay;
+      tx.time = nextTime;
+      tx.sample = false;
+    });
     finish(
-      `Scheduled · ${fmt(task.day, { weekday: "short", day: "numeric" })} ${timeLabel(task.time)}`,
+      `Scheduled · ${fmt(nextDay, { weekday: "short", day: "numeric" })} ${timeLabel(nextTime)}`,
       { undo: true },
     );
     return;
   }
-  task.day = drop.dataset.drop;
-  if (!task.day) task.time = "";
-  task.sample = false;
-  finish(task.day ? "Task moved" : "Moved to bucket", { undo: true });
+  const nextDay = drop.dataset.drop;
+  mutateState("Move " + task.title, (draft) => {
+    const tx = draft.tasks.find((x) => x.id === tid);
+    if (!tx) return false;
+    tx.day = nextDay;
+    if (!nextDay) tx.time = "";
+    tx.sample = false;
+  });
+  finish(nextDay ? "Task moved" : "Moved to bucket", { undo: true });
 };
 
 function gardenView() {
@@ -2082,7 +2182,7 @@ function journalView() {
   const last14 = Array.from({ length: 14 }, (_, i) => {
     const dt = add(day, i - 13);
     const rec = state.days[dt] || {};
-    return { dt, mood: rec.mood, tags: rec.tags || [] };
+    return { dt, mood: rec.mood, tags: Array.isArray(rec.tags) ? rec.tags : [] };
   });
   const loggedMoods = last14.filter((x) => x.mood != null);
   const avgMood = loggedMoods.length
@@ -2155,7 +2255,8 @@ function journalView() {
         entries
           .map((dt) => {
             const rec = state.days[dt];
-            const tagPills = (rec.tags || [])
+            const tagList = Array.isArray(rec.tags) ? rec.tags : [];
+            const tagPills = tagList
               .map((t) => `<em class="entryTag">${esc(t)}</em>`)
               .join("");
             return btn(
@@ -2689,17 +2790,26 @@ main.addEventListener("input", (e) => {
   if (e.target.id === "minutes" || e.target.id === "pages") {
     const mins = +$("#minutes").value;
     const pgs = +$("#pages").value;
-    state.forecast = { minutes: mins, pages: pgs };
     updateForecastUI(mins, pgs);
-    save();
+    mutateState("Update forecast", (draft) => {
+      draft.forecast = { minutes: mins, pages: pgs };
+    });
   }
 });
 
 main.addEventListener("submit", (e) => {
   if (e.target.id === "resetForm") {
     e.preventDefault();
-    pushUndo("Weekly reflection");
-    state.reset[monday(day)] = Object.fromEntries(new FormData(e.target));
+    const wk = monday(day);
+    const nextReset = Object.fromEntries(new FormData(e.target));
+    const prevReset = state.reset[wk] ? structuredClone(state.reset[wk]) : null;
+    pushScopedUndo("Weekly reflection", (draft) => {
+      if (prevReset) draft.reset[wk] = prevReset;
+      else delete draft.reset[wk];
+    });
+    mutateState("Weekly reflection", (draft) => {
+      draft.reset[wk] = nextReset;
+    });
     finish("Reflection saved", { undo: true });
   }
 });
@@ -2717,31 +2827,56 @@ function capture(e) {
   if (input) input.value = "";
   if (chosen.kind === "expense") return editExpense({ ...chosen });
   if (chosen.kind === "water") {
-    pushUndo("Water capture");
+    const targetDay = day;
     const before = getDay().water || 0;
-    const after = (getDay().water = Math.min(99, before + chosen.n));
+    const delta = chosen.n;
+    const after = Math.min(99, before + delta);
+    pushScopedUndo("Water capture", (draft) => {
+      const dd = (draft.days[targetDay] ??= {});
+      dd.water = Math.max(0, Math.min(99, (dd.water || 0) - delta));
+    });
+    mutateState("Water capture", (draft) => {
+      const dd = (draft.days[targetDay] ??= {});
+      dd.water = Math.min(99, (dd.water || 0) + delta);
+    });
     modal.close();
     if (!patchWaterInPlace(before, after)) {
       render();
-      save();
     }
-    notify(`Water logged · +${chosen.n}`, { undo: true });
+    notify(`Water logged · +${delta}`, { undo: true });
     return;
   }
   if (chosen.kind === "read") {
     const books = state.books.filter((b) => b.page < b.total);
     if (books.length === 1) {
-      pushUndo("Reading log");
       const b = books[0];
-      b.page = Math.min(b.total, b.page + chosen.n);
-      return finish(b.title + " · page " + b.page, { undo: true });
+      const bid = b.id;
+      const prevPage = b.page;
+      const delta = chosen.n;
+      pushScopedUndo("Reading log", (draft) => {
+        const bx = draft.books.find((x) => x.id === bid);
+        if (bx) bx.page = prevPage;
+      });
+      mutateState("Reading log", (draft) => {
+        const bx = draft.books.find((x) => x.id === bid);
+        if (bx) bx.page = Math.min(bx.total, bx.page + delta);
+      });
+      const updated = state.books.find((x) => x.id === bid);
+      return finish((updated?.title || b.title) + " · page " + (updated?.page ?? prevPage), {
+        undo: true,
+      });
     }
     if (books.length === 0) return editBook({ page: chosen.n });
     bookIncrement = chosen.n;
     return open("Which book?", books.map(bookRow).join(""));
   }
-  pushUndo("Add task");
-  state.tasks.push({ ...chosen, id: uid(), minutes: 30, done: false });
+  const newTask = { ...chosen, id: uid(), minutes: 30, done: false };
+  pushScopedUndo("Add task", (draft) => {
+    draft.tasks = draft.tasks.filter((x) => x.id !== newTask.id);
+  });
+  mutateState("Add task", (draft) => {
+    draft.tasks.push(structuredClone(newTask));
+  });
   finish(
     "Task added · " +
       fmt(chosen.day) +
@@ -2751,10 +2886,27 @@ function capture(e) {
 }
 
 function put(col, item, data) {
-  pushUndo(item.id ? "Update entry" : "Add entry");
-  if (item.id) Object.assign(item, data, { sample: false });
-  else if (col === "habits") state.habits.unshift({ id: uid(), ...data });
-  else state[col].push({ id: uid(), ...data });
+  if (item.id) {
+    const itemId = item.id;
+    const prevItem = structuredClone(item);
+    pushScopedUndo("Update entry", (draft) => {
+      const idx = draft[col].findIndex((x) => x.id === itemId);
+      if (idx >= 0) draft[col][idx] = structuredClone(prevItem);
+    });
+    mutateState("Update entry", (draft) => {
+      const idx = draft[col].findIndex((x) => x.id === itemId);
+      if (idx >= 0) draft[col][idx] = { ...draft[col][idx], ...data, sample: false };
+    });
+  } else {
+    const created = { id: uid(), ...data };
+    pushScopedUndo("Add entry", (draft) => {
+      draft[col] = draft[col].filter((x) => x.id !== created.id);
+    });
+    mutateState("Add entry", (draft) => {
+      if (col === "habits") draft.habits.unshift(structuredClone(created));
+      else draft[col].push(structuredClone(created));
+    });
+  }
   finish("Saved", { undo: true });
 }
 
@@ -3142,8 +3294,16 @@ function breathe() {
     const n = Math.floor(elapsedSec);
     if (n >= 60) {
       clearInterval(breatheTimer);
-      pushUndo("Breathing minute");
-      d.breath = (d.breath || 0) + 1;
+      const targetDay = day;
+      pushScopedUndo("Breathing minute", (draft) => {
+        const dd = (draft.days[targetDay] ??= {});
+        if ((dd.breath || 0) <= 1) delete dd.breath;
+        else dd.breath = dd.breath - 1;
+      });
+      mutateState("Breathing minute", (draft) => {
+        const dd = (draft.days[targetDay] ??= {});
+        dd.breath = (dd.breath || 0) + 1;
+      });
       return finish("One minute logged", { undo: true });
     }
     const phase = elapsedSec % 10;
@@ -3164,8 +3324,9 @@ function breathe() {
   breatheTimer = setInterval(updateBreathe, 180);
 }
 
-function settings() {
+async function settings() {
   const sc = sceneKind();
+  const hasPre = (await store.hasPreRestoreBackup()).exists;
   open(
     "Your planner",
     field(
@@ -3179,6 +3340,14 @@ function settings() {
       '<p>Entries stay in this browser. Export a backup before clearing site data or moving devices.</p><div class="inline">' +
       btn("export", "Export backup", "Export backup", "soft") +
       btn("import", "Restore backup", "Restore", "soft") +
+      (hasPre
+        ? btn(
+            "revertBackup",
+            "Revert last restore",
+            "Revert last restore",
+            "textbutton",
+          )
+        : "") +
       '</div><input hidden type="file" id="restore" accept=".json">' +
       (state.tasks.concat(state.habits).some((t) => t.sample)
         ? btn(
@@ -3190,89 +3359,53 @@ function settings() {
         : "") +
       submit(),
     (v) => {
-      pushUndo("Rename profile");
-      state.profile = v.name.trim() || "Sai";
+      const nextName = v.name.trim() || "Sai";
+      const prevName = state.profile;
+      pushScopedUndo("Rename profile", (draft) => {
+        draft.profile = prevName;
+      });
+      mutateState("Rename profile", (draft) => {
+        draft.profile = nextName;
+      });
       finish("Profile updated", { undo: true });
     },
   );
   $("#restore").onchange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    let parsed;
     try {
-      const data = JSON.parse(await e.target.files[0].text());
-      if (!valid(data)) throw Error();
-      open(
-        "Restore backup?",
-        "<p>This will replace the entries in this browser.</p>" +
-          submit("Replace entries"),
-        () => {
-          pushUndo("Restore backup");
-          state = data;
-          day = today();
-          view = "today";
-          finish("Backup restored", { undo: true });
-        },
-      );
+      parsed = JSON.parse(await file.text());
     } catch {
-      notify("Could not read this Daybloom backup");
+      return notify("Could not parse this file as valid JSON.");
     }
+    const check = validateAndMigrateBackup(parsed, today());
+    if (!check.ok) {
+      return notify(check.error || "Could not read this Daybloom backup.");
+    }
+    const incoming = check.state;
+    open(
+      "Restore backup?",
+      `<p>A safety copy of your current entries will be saved automatically before replacing them with <strong>${esc(incoming.profile)}</strong> (${incoming.tasks.length} tasks, ${incoming.habits.length} habits, ${incoming.books.length} books).</p>` +
+        submit("Replace entries"),
+      async () => {
+        const res = await store.restoreBackup(incoming);
+        if (!res.ok) {
+          notify("Could not save restored backup: " + (res.error || "Storage error"));
+          return;
+        }
+        state = store.getState();
+        pushScopedUndo("Restore backup", null, { isRestoreRollback: true });
+        day = today();
+        view = "today";
+        modal.close();
+        applyMode();
+        render();
+        notify("Backup restored · Previous data kept in safety snapshot", { undo: true });
+      },
+    );
   };
-}
-
-function valid(o) {
-  const str = (v) => typeof v === "string",
-    num = Number.isFinite,
-    dt = (d) => str(d) && /^\d{4}-\d\d-\d\d$/.test(d) && key(date(d)) === d;
-  return (
-    o &&
-    str(o.profile) &&
-    o.profile.trim() &&
-    ["cream", "sage", "plum"].includes(o.theme) &&
-    num(o.budget) &&
-    o.days &&
-    o.reset &&
-    typeof o.days === "object" &&
-    typeof o.reset === "object" &&
-    !Array.isArray(o.days) &&
-    !Array.isArray(o.reset) &&
-    Object.entries(o.days).every(
-      ([k, d]) =>
-        dt(k) &&
-        d &&
-        typeof d === "object" &&
-        (d.note == null || str(d.note)) &&
-        ["water", "sleep", "breath", "mood"].every(
-          (s) => d[s] == null || num(d[s]),
-        ),
-    ) &&
-    Object.entries(o.reset).every(
-      ([k, v]) =>
-        dt(k) && v && typeof v === "object" && Object.values(v).every(str),
-    ) &&
-    ["tasks", "books", "goals", "expenses", "habits"].every(
-      (c) =>
-        Array.isArray(o[c]) &&
-        o[c].every((i) => i && /^[a-z0-9-]+$/i.test(i.id) && str(i.title)),
-    ) &&
-    o.tasks.every(
-      (t) =>
-        (!t.day || dt(t.day)) &&
-        str(t.time) &&
-        /^($|\d\d:\d\d)$/.test(t.time) &&
-        num(t.minutes),
-    ) &&
-    o.habits.every(
-      (h) =>
-        [0, 1, 2].includes(h.flower) &&
-        Array.isArray(h.days) &&
-        h.days.every(dt),
-    ) &&
-    o.books.every((b) => num(b.total) && num(b.page)) &&
-    o.expenses.every(
-      (x) => num(x.amount) && dt(x.day) && ["INR", "USD"].includes(x.currency),
-    ) &&
-    o.goals.every(
-      (g) => !g.photo || /^data:image\/(png|jpeg|webp);base64,/.test(g.photo),
-    )
-  );
 }
 
 function celebrate(k, strong) {
@@ -3344,20 +3477,49 @@ document.addEventListener("click", (e) => {
 
   if (a.startsWith("delete")) {
     const col = a.slice(6).toLowerCase();
-    const item = find(col);
+    const itemIdx = state[col].findIndex((x) => x.id === id);
+    const item = itemIdx >= 0 ? state[col][itemIdx] : null;
     if (!item) return;
     return open(
       "Delete this entry?",
       "<p>" + esc(item.title) + " and its history will be removed.</p>" + submit("Delete"),
       () => {
-        pushUndo("Delete " + item.title);
-        state[col] = state[col].filter((t) => t.id !== id);
+        const snapshotItem = structuredClone(item);
+        const delId = item.id;
+        pushScopedUndo("Delete " + item.title, (draft) => {
+          if (!draft[col].some((x) => x.id === delId)) {
+            const pos = Math.min(itemIdx, draft[col].length);
+            draft[col].splice(pos, 0, structuredClone(snapshotItem));
+          }
+        });
+        mutateState("Delete " + item.title, (draft) => {
+          draft[col] = draft[col].filter((t) => t.id !== delId);
+        });
         finish("Deleted", { undo: true });
       },
     );
   }
 
   switch (a) {
+    case "revertBackup":
+      return open(
+        "Revert last restore?",
+        "<p>This will restore the entries saved right before your previous backup import.</p>" +
+          submit("Revert entries"),
+        async () => {
+          const res = await store.rollbackPreRestore();
+          if (!res.ok) {
+            return notify(res.error || "Could not revert backup");
+          }
+          state = store.getState();
+          day = today();
+          view = "today";
+          modal.close();
+          applyMode();
+          render();
+          notify("Reverted to pre-restore snapshot");
+        },
+      );
     case "undo":
       return performUndo();
     case "today":
@@ -3430,14 +3592,22 @@ document.addEventListener("click", (e) => {
       return toggleDaylightInPlace(true);
     case "nighttime":
       return toggleDaylightInPlace(false);
-    case "toggleScene":
-      state.scene = sceneKind() === "meadow" ? "pond" : "meadow";
-      finish(state.scene === "meadow" ? "Meadow home theme" : "Koi pond theme");
+    case "toggleScene": {
+      const nextScene = sceneKind() === "meadow" ? "pond" : "meadow";
+      mutateState("Scene theme", (draft) => {
+        draft.scene = nextScene;
+      });
+      finish(nextScene === "meadow" ? "Meadow home theme" : "Koi pond theme");
       return;
-    case "setScene":
-      state.scene = id === "meadow" ? "meadow" : "pond";
-      finish(state.scene === "meadow" ? "Meadow home theme" : "Koi pond theme");
+    }
+    case "setScene": {
+      const nextScene = id === "meadow" ? "meadow" : "pond";
+      mutateState("Scene theme", (draft) => {
+        draft.scene = nextScene;
+      });
+      finish(nextScene === "meadow" ? "Meadow home theme" : "Koi pond theme");
       return;
+    }
     case "editBreathQuote": {
       const ed = $("#quoteEditor");
       const btnEl = $(".quoteEditBtn");
@@ -3461,9 +3631,13 @@ document.addEventListener("click", (e) => {
       const inp = $("#breathQuoteInput");
       if (!inp) return;
       const val = inp.value.trim();
-      pushUndo("Update breathing quote");
-      state.breathQuote = val;
-      save();
+      const prevQuote = state.breathQuote || "";
+      pushScopedUndo("Update breathing quote", (draft) => {
+        draft.breathQuote = prevQuote;
+      });
+      mutateState("Update breathing quote", (draft) => {
+        draft.breathQuote = val;
+      });
       const disp = $("#breathQuoteDisplay");
       if (disp) disp.textContent = `“${val || DEFAULT_BREATH_QUOTE}”`;
       const ed = $("#quoteEditor");
@@ -3493,14 +3667,20 @@ document.addEventListener("click", (e) => {
       return;
     }
     case "weekMode":
-      state.weekMode = id;
+      mutateState("Week layout", (draft) => {
+        draft.weekMode = id;
+      });
       kbGrab = null;
       finish();
       return;
-    case "toggleSnap":
-      state.snap15 = !snap15();
-      finish(state.snap15 ? "15-minute snapping on" : "Free 5-minute placement");
+    case "toggleSnap": {
+      const nextSnap = !snap15();
+      mutateState("Toggle snapping", (draft) => {
+        draft.snap15 = nextSnap;
+      });
+      finish(nextSnap ? "15-minute snapping on" : "Free 5-minute placement");
       return;
+    }
     case "selectAgendaDay":
       day = id;
       render();
@@ -3515,9 +3695,17 @@ document.addEventListener("click", (e) => {
       const [tid, d] = id.split("|");
       const t = state.tasks.find((x) => x.id === tid);
       if (!t) return;
-      pushUndo("Move " + t.title);
-      t.day = d;
-      t.sample = false;
+      const prevDay = t.day, prevSample = !!t.sample;
+      pushScopedUndo("Move " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (tx) { tx.day = prevDay; tx.sample = prevSample; }
+      });
+      mutateState("Move " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (!tx) return false;
+        tx.day = d;
+        tx.sample = false;
+      });
       finish("Moved to " + fmt(d, { weekday: "short", day: "numeric" }), {
         undo: true,
       });
@@ -3527,10 +3715,19 @@ document.addEventListener("click", (e) => {
       const [tid, tm] = id.split("|");
       const t = state.tasks.find((x) => x.id === tid);
       if (!t) return;
-      pushUndo("Set time for " + t.title);
-      t.time = tm;
-      if (!t.day) t.day = day;
-      t.sample = false;
+      const prevTime = t.time, prevDay = t.day, prevSample = !!t.sample;
+      const fallbackD = t.day || day;
+      pushScopedUndo("Set time for " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (tx) { tx.time = prevTime; tx.day = prevDay; tx.sample = prevSample; }
+      });
+      mutateState("Set time for " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (!tx) return false;
+        tx.time = tm;
+        if (!tx.day) tx.day = fallbackD;
+        tx.sample = false;
+      });
       finish(tm ? "Time set · " + timeLabel(tm) : "Set to anytime", {
         undo: true,
       });
@@ -3540,10 +3737,19 @@ document.addEventListener("click", (e) => {
       const [tid, tm] = id.split("|");
       const t = state.tasks.find((x) => x.id === tid);
       if (!t) return;
-      pushUndo("Schedule " + t.title);
-      t.day = day;
-      t.time = tm;
-      t.sample = false;
+      const targetDay = day;
+      const prevTime = t.time, prevDay = t.day, prevSample = !!t.sample;
+      pushScopedUndo("Schedule " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (tx) { tx.time = prevTime; tx.day = prevDay; tx.sample = prevSample; }
+      });
+      mutateState("Schedule " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (!tx) return false;
+        tx.day = targetDay;
+        tx.time = tm;
+        tx.sample = false;
+      });
       finish(`Scheduled · ${timeLabel(tm)}`, { undo: true });
       return;
     }
@@ -3552,21 +3758,39 @@ document.addEventListener("click", (e) => {
       const t = state.tasks.find((x) => x.id === tid);
       if (!t) return;
       const delta = Number(deltaStr);
-      pushUndo("Shift " + t.title);
+      const prevTime = t.time, prevSample = !!t.sample;
       const base = parseTimeMinutes(t.time) ?? 9 * 60;
-      t.time = formatMinutesTime(base + delta);
-      t.sample = false;
-      finish(`${t.title} · ${timeLabel(t.time)}`, { undo: true });
+      const nextTime = formatMinutesTime(base + delta);
+      pushScopedUndo("Shift " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (tx) { tx.time = prevTime; tx.sample = prevSample; }
+      });
+      mutateState("Shift " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (!tx) return false;
+        tx.time = nextTime;
+        tx.sample = false;
+      });
+      finish(`${t.title} · ${timeLabel(nextTime)}`, { undo: true });
       return;
     }
     case "shiftDay": {
       const [tid, dStr] = id.split("|");
       const t = state.tasks.find((x) => x.id === tid);
       if (!t) return;
-      pushUndo("Move " + t.title);
-      t.day = add(t.day || day, Number(dStr));
-      t.sample = false;
-      finish(`Moved to ${fmt(t.day, { weekday: "short", day: "numeric" })}`, {
+      const prevDay = t.day, prevSample = !!t.sample;
+      const nextDay = add(t.day || day, Number(dStr));
+      pushScopedUndo("Move " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (tx) { tx.day = prevDay; tx.sample = prevSample; }
+      });
+      mutateState("Move " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (!tx) return false;
+        tx.day = nextDay;
+        tx.sample = false;
+      });
+      finish(`Moved to ${fmt(nextDay, { weekday: "short", day: "numeric" })}`, {
         undo: true,
       });
       return;
@@ -3574,10 +3798,18 @@ document.addEventListener("click", (e) => {
     case "unscheduleTask": {
       const t = find("tasks");
       if (!t) return;
-      pushUndo("Unschedule " + t.title);
-      t.day = "";
-      t.time = "";
-      t.sample = false;
+      const tid = t.id, prevDay = t.day, prevTime = t.time, prevSample = !!t.sample;
+      pushScopedUndo("Unschedule " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (tx) { tx.day = prevDay; tx.time = prevTime; tx.sample = prevSample; }
+      });
+      mutateState("Unschedule " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (!tx) return false;
+        tx.day = "";
+        tx.time = "";
+        tx.sample = false;
+      });
       finish("Moved to unscheduled bucket", { undo: true });
       return;
     }
@@ -3585,29 +3817,43 @@ document.addEventListener("click", (e) => {
       const t = find("tasks");
       if (!t) return;
       if (kbGrab && kbGrab.id === t.id) {
-        // Drop and commit
         const changed =
           kbGrab.origDay !== t.day || kbGrab.origTime !== t.time;
+        const tid = t.id;
+        const origDay = kbGrab.origDay, origTime = kbGrab.origTime, origSample = kbGrab.origSample;
+        const destDay = t.day, destTime = t.time;
         kbGrab = null;
+        if (changed) {
+          pushScopedUndo("Move " + t.title, (draft) => {
+            const tx = draft.tasks.find((x) => x.id === tid);
+            if (tx) { tx.day = origDay; tx.time = origTime; tx.sample = origSample; }
+          });
+          mutateState("Move " + t.title, (draft) => {
+            const tx = draft.tasks.find((x) => x.id === tid);
+            if (!tx) return false;
+            tx.day = destDay;
+            tx.time = destTime;
+            tx.sample = false;
+          });
+        }
         render();
-        save();
         if (changed) {
           notify(
-            `Dropped · ${fmt(t.day, { weekday: "short", day: "numeric" })} ${timeLabel(t.time)}`,
+            `Dropped · ${fmt(destDay, { weekday: "short", day: "numeric" })} ${timeLabel(destTime)}`,
             { undo: true },
           );
           announce(`Dropped ${t.title}`);
         } else {
           announce(`Released ${t.title}`);
         }
-        $(`.gridMoveBtn[data-id="${t.id}"]`)?.focus({ preventScroll: true });
+        $(`.gridMoveBtn[data-id="${tid}"]`)?.focus({ preventScroll: true });
         return;
       }
-      pushUndo("Move " + t.title);
       kbGrab = {
         id: t.id,
         origDay: t.day,
         origTime: t.time,
+        origSample: !!t.sample,
       };
       render();
       $(`.gridMoveBtn[data-id="${t.id}"]`)?.focus({ preventScroll: true });
@@ -3634,19 +3880,38 @@ document.addEventListener("click", (e) => {
           'required min="0" max="12" step=".25"',
         ) + submit("Save sleep"),
         (v) => {
-          pushUndo("Sleep log");
-          getDay().sleep = +v.sleep;
+          const targetDay = day;
+          const prevSleep = getDay().sleep ?? null;
+          const nextSleep = +v.sleep;
+          pushScopedUndo("Sleep log", (draft) => {
+            const dd = (draft.days[targetDay] ??= {});
+            if (prevSleep == null) delete dd.sleep;
+            else dd.sleep = prevSleep;
+          });
+          mutateState("Sleep log", (draft) => {
+            (draft.days[targetDay] ??= {}).sleep = nextSleep;
+          });
           finish("Sleep logged", { undo: true });
         },
       );
     case "feel":
       return open("How are you feeling?", faces(getDay().mood));
-    case "clear":
-      pushUndo("Remove sample entries");
-      state.tasks = state.tasks.filter((t) => !t.sample);
-      state.habits = state.habits.filter((h) => !h.sample);
+    case "clear": {
+      const removedTasks = structuredClone(state.tasks.filter((t) => t.sample));
+      const removedHabits = structuredClone(state.habits.filter((h) => h.sample));
+      pushScopedUndo("Remove sample entries", (draft) => {
+        const haveT = new Set(draft.tasks.map((t) => t.id));
+        const haveH = new Set(draft.habits.map((h) => h.id));
+        for (const rt of removedTasks) if (!haveT.has(rt.id)) draft.tasks.push(structuredClone(rt));
+        for (const rh of removedHabits) if (!haveH.has(rh.id)) draft.habits.push(structuredClone(rh));
+      });
+      mutateState("Remove sample entries", (draft) => {
+        draft.tasks = draft.tasks.filter((t) => !t.sample);
+        draft.habits = draft.habits.filter((h) => !h.sample);
+      });
       finish("Removed untouched examples", { undo: true });
       return;
+    }
     case "export": {
       const anchor = document.createElement("a");
       anchor.href = URL.createObjectURL(
@@ -3668,14 +3933,23 @@ document.addEventListener("click", (e) => {
     case "check": {
       const t = find("tasks");
       if (!t) return;
-      pushUndo((t.done ? "Reopen " : "Complete ") + t.title);
-      t.done = !t.done;
-      t.sample = false;
-      if (view === "today" && patchTaskInPlace(t.id)) {
-        notify(t.done ? "Task completed" : "Task reopened", { undo: true });
+      const tid = t.id, prevDone = !!t.done, prevSample = !!t.sample;
+      const nextDone = !prevDone;
+      pushScopedUndo((prevDone ? "Reopen " : "Complete ") + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (tx) { tx.done = prevDone; tx.sample = prevSample; }
+      });
+      mutateState((nextDone ? "Complete " : "Reopen ") + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (!tx) return false;
+        tx.done = nextDone;
+        tx.sample = false;
+      });
+      if (view === "today" && patchTaskInPlace(tid)) {
+        notify(nextDone ? "Task completed" : "Task reopened", { undo: true });
         return;
       }
-      finish(t.done ? "Task completed" : "Task reopened", { undo: true });
+      finish(nextDone ? "Task completed" : "Task reopened", { undo: true });
       return;
     }
     case "newHabit":
@@ -3688,11 +3962,24 @@ document.addEventListener("click", (e) => {
       const h = state.habits.find((x) => x.id === hid);
       if (!h) return;
       const wasDone = h.days.includes(d);
-      pushUndo((wasDone ? "Uncheck " : "Log ") + h.title);
-      h.days = wasDone ? h.days.filter((k) => k !== d) : [...h.days, d];
-      h.sample = false;
+      const prevSample = !!h.sample;
+      pushScopedUndo((wasDone ? "Uncheck " : "Log ") + h.title, (draft) => {
+        const hx = draft.habits.find((x) => x.id === hid);
+        if (!hx) return;
+        hx.days = wasDone
+          ? hx.days.includes(d) ? hx.days : [...hx.days, d]
+          : hx.days.filter((k) => k !== d);
+        hx.sample = prevSample;
+      });
+      mutateState((wasDone ? "Uncheck " : "Log ") + h.title, (draft) => {
+        const hx = draft.habits.find((x) => x.id === hid);
+        if (!hx) return false;
+        hx.days = wasDone
+          ? hx.days.filter((k) => k !== d)
+          : hx.days.includes(d) ? hx.days : [...hx.days, d];
+        hx.sample = false;
+      });
       if (view === "today" && a === "log" && syncTodayState(h.id)) {
-        save();
         notify(wasDone ? `${h.title} unchecked` : `${h.title} logged`, {
           undo: true,
         });
@@ -3707,11 +3994,20 @@ document.addEventListener("click", (e) => {
     }
     case "pour":
     case "less": {
+      const targetDay = day;
+      const delta = a === "pour" ? 1 : -1;
       const before = getDay().water || 0;
-      const after = Math.min(99, Math.max(0, before + (a === "pour" ? 1 : -1)));
+      const after = Math.min(99, Math.max(0, before + delta));
       if (after === before) return;
-      pushUndo(a === "pour" ? "Pour glass" : "Remove glass");
-      getDay().water = after;
+      const applied = after - before;
+      pushScopedUndo(a === "pour" ? "Pour glass" : "Remove glass", (draft) => {
+        const dd = (draft.days[targetDay] ??= {});
+        dd.water = Math.max(0, Math.min(99, (dd.water || 0) - applied));
+      });
+      mutateState(a === "pour" ? "Pour glass" : "Remove glass", (draft) => {
+        const dd = (draft.days[targetDay] ??= {});
+        dd.water = Math.min(99, Math.max(0, (dd.water || 0) + delta));
+      });
       if (patchWaterInPlace(before, after)) {
         notify(
           after === 8 && before < 8
@@ -3725,15 +4021,24 @@ document.addEventListener("click", (e) => {
       return;
     }
     case "mood": {
-      pushUndo("Mood check-in");
-      getDay().mood = +id;
+      const targetDay = day;
+      const prevMood = getDay().mood ?? null;
+      const nextMood = +id;
+      pushScopedUndo("Mood check-in", (draft) => {
+        const dd = (draft.days[targetDay] ??= {});
+        if (prevMood == null) delete dd.mood;
+        else dd.mood = prevMood;
+      });
+      mutateState("Mood check-in", (draft) => {
+        (draft.days[targetDay] ??= {}).mood = nextMood;
+      });
       if (modal.open) modal.close();
       if (view === "today") {
-        patchMoodInPlace(+id);
-        notify("Mood · " + moods[+id], { undo: true });
+        patchMoodInPlace(nextMood);
+        notify("Mood · " + moods[nextMood], { undo: true });
         return;
       }
-      finish("Mood · " + moods[+id], { undo: true });
+      finish("Mood · " + moods[nextMood], { undo: true });
       return;
     }
     case "entry":
@@ -3747,8 +4052,17 @@ document.addEventListener("click", (e) => {
           "</textarea></label>" +
           submit("Save note"),
         (v) => {
-          pushUndo("Journal note");
-          getDay().note = v.note;
+          const targetDay = day;
+          const prevNote = getDay().note;
+          const nextNote = v.note;
+          pushScopedUndo("Journal note", (draft) => {
+            const dd = (draft.days[targetDay] ??= {});
+            if (prevNote == null) delete dd.note;
+            else dd.note = prevNote;
+          });
+          mutateState("Journal note", (draft) => {
+            (draft.days[targetDay] ??= {}).note = nextNote;
+          });
           finish("Note saved", { undo: true });
         },
       );
@@ -3790,21 +4104,23 @@ document.addEventListener("click", (e) => {
     case "presetMin": {
       const mins = Number(id);
       const pgs = state.forecast?.pages ?? 15;
-      state.forecast = { minutes: mins, pages: pgs };
       const el = $("#minutes");
       if (el) el.value = String(mins);
       updateForecastUI(mins, pgs);
-      save();
+      mutateState("Update forecast", (draft) => {
+        draft.forecast = { ...(draft.forecast || {}), minutes: mins };
+      });
       return;
     }
     case "presetPage": {
       const pgs = Number(id);
       const mins = state.forecast?.minutes ?? 30;
-      state.forecast = { minutes: mins, pages: pgs };
       const el = $("#pages");
       if (el) el.value = String(pgs);
       updateForecastUI(mins, pgs);
-      save();
+      mutateState("Update forecast", (draft) => {
+        draft.forecast = { ...(draft.forecast || {}), pages: pgs };
+      });
       return;
     }
     case "petCat":
@@ -3829,10 +4145,18 @@ document.addEventListener("click", (e) => {
       const t = find("tasks");
       if (!t) return;
       const order = ["", "high", "medium", "low"];
-      const next = order[(order.indexOf(t.priority || "") + 1) % order.length];
-      pushUndo("Set priority for " + t.title);
-      t.priority = next;
-      t.sample = false;
+      const tid = t.id, prevPrio = t.priority || "", prevSample = !!t.sample;
+      const next = order[(order.indexOf(prevPrio) + 1) % order.length];
+      pushScopedUndo("Set priority for " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (tx) { tx.priority = prevPrio; tx.sample = prevSample; }
+      });
+      mutateState("Set priority for " + t.title, (draft) => {
+        const tx = draft.tasks.find((x) => x.id === tid);
+        if (!tx) return false;
+        tx.priority = next;
+        tx.sample = false;
+      });
       finish(next ? `${t.title} · ${PRIORITY_META[next][1]}` : `${t.title} · Normal priority`, { undo: true });
       return;
     }
@@ -3860,22 +4184,33 @@ document.addEventListener("click", (e) => {
       $("#celebrateOverlay")?.remove();
       return;
     case "visionMode":
-      state.visionMode = id;
+      mutateState("Vision layout", (draft) => {
+        draft.visionMode = id;
+      });
       finish();
       return;
     case "toggleMilestone": {
       const [gid, idxStr] = id.split("|");
       const g = state.goals.find((x) => x.id === gid);
       if (!g) return;
-      const ms = goalMilestones(g).map((m) => ({ ...m }));
+      const prevMs = goalMilestones(g).map((m) => ({ ...m }));
+      const prevStep = g.step || "";
       const idx = Number(idxStr);
-      if (!ms[idx]) return;
-      pushUndo("Toggle milestone");
-      ms[idx].done = !ms[idx].done;
-      g.milestones = ms;
-      g.step = ms[0]?.text || g.step || "";
-      const allDone = ms.length > 0 && ms.every((m) => m.done);
-      finish(ms[idx].done ? "Milestone complete!" : "Milestone reopened", {
+      if (!prevMs[idx]) return;
+      const nextDone = !prevMs[idx].done;
+      const nextMs = prevMs.map((m, i) => (i === idx ? { ...m, done: nextDone } : m));
+      pushScopedUndo("Toggle milestone", (draft) => {
+        const gx = draft.goals.find((x) => x.id === gid);
+        if (gx) { gx.milestones = prevMs; gx.step = prevStep; }
+      });
+      mutateState("Toggle milestone", (draft) => {
+        const gx = draft.goals.find((x) => x.id === gid);
+        if (!gx) return false;
+        gx.milestones = nextMs;
+        gx.step = nextMs[0]?.text || gx.step || "";
+      });
+      const allDone = nextMs.length > 0 && nextMs.every((m) => m.done);
+      finish(nextDone ? "Milestone complete!" : "Milestone reopened", {
         undo: true,
       });
       if (allDone) showCelebration(g.title, "Every milestone reached. Quiet consistency wins.");
@@ -3896,8 +4231,14 @@ document.addEventListener("click", (e) => {
           'required min="0" step=".01"',
         ) + submit(),
         (v) => {
-          pushUndo("Update budget");
-          state.budget = +v.budget;
+          const prevBudget = state.budget;
+          const nextBudget = +v.budget;
+          pushScopedUndo("Update budget", (draft) => {
+            draft.budget = prevBudget;
+          });
+          mutateState("Update budget", (draft) => {
+            draft.budget = nextBudget;
+          });
           finish("Budget updated", { undo: true });
         },
       );
@@ -3924,7 +4265,7 @@ document.addEventListener("keydown", (e) => {
       e.preventDefault();
       t.day = kbGrab.origDay;
       t.time = kbGrab.origTime;
-      undoStack.pop();
+      t.sample = kbGrab.origSample;
       const tid = t.id;
       kbGrab = null;
       render();
@@ -3935,15 +4276,28 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       const tid = t.id;
-      const changed =
-        kbGrab.origDay !== t.day || kbGrab.origTime !== t.time;
+      const origDay = kbGrab.origDay, origTime = kbGrab.origTime, origSample = kbGrab.origSample;
+      const destDay = t.day, destTime = t.time;
+      const changed = origDay !== destDay || origTime !== destTime;
       kbGrab = null;
+      if (changed) {
+        pushScopedUndo("Move " + t.title, (draft) => {
+          const tx = draft.tasks.find((x) => x.id === tid);
+          if (tx) { tx.day = origDay; tx.time = origTime; tx.sample = origSample; }
+        });
+        mutateState("Move " + t.title, (draft) => {
+          const tx = draft.tasks.find((x) => x.id === tid);
+          if (!tx) return false;
+          tx.day = destDay;
+          tx.time = destTime;
+          tx.sample = false;
+        });
+      }
       render();
-      save();
       $(`.gridMoveBtn[data-id="${tid}"]`)?.focus({ preventScroll: true });
       if (changed) {
         notify(
-          `Moved · ${fmt(t.day, { weekday: "short", day: "numeric" })} ${timeLabel(t.time)}`,
+          `Moved · ${fmt(destDay, { weekday: "short", day: "numeric" })} ${timeLabel(destTime)}`,
           { undo: true },
         );
       }

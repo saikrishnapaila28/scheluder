@@ -211,13 +211,640 @@ export function streak(days, through) {
     total: earned,
   };
 }
+export const SCHEMA_VERSION = 2;
+export const BUILTIN_TRACKERS = ["water", "sleep", "breathe", "mood", "note"];
+
+export function isDateKey(d) {
+  if (typeof d !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  const parsed = date(d);
+  return !Number.isNaN(parsed.getTime()) && key(parsed) === d;
+}
+
+export function defaultTrackerConfig() {
+  return {
+    waterGoal: 8,
+    order: [],
+    hidden: [],
+  };
+}
+
+export function defaultTimerPrefs() {
+  return {
+    focus: 25,
+    short: 5,
+    long: 15,
+    breathMinutes: 1,
+  };
+}
+
+export function defaultAudioPrefs() {
+  return {
+    masterMute: false,
+    chimeEnabled: true,
+    sfxEnabled: true,
+    ambienceEnabled: false,
+    volume: 0.65,
+  };
+}
+
+export function defaultForecast() {
+  return { minutes: 30, pages: 15 };
+}
+
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function clampInt(v, min, max, fallback) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeTags(rawTags) {
+  if (Array.isArray(rawTags)) {
+    return [
+      ...new Set(
+        rawTags
+          .filter((t) => typeof t === "string")
+          .map((t) => t.trim().slice(0, 32))
+          .filter(Boolean),
+      ),
+    ];
+  }
+  if (typeof rawTags === "string") {
+    return [
+      ...new Set(
+        rawTags
+          .split(",")
+          .map((t) => t.trim().slice(0, 32))
+          .filter(Boolean),
+      ),
+    ];
+  }
+  return [];
+}
+
+function sanitizeMilestones(rawMs, fallbackStep = "") {
+  if (Array.isArray(rawMs)) {
+    return rawMs
+      .map((m) => {
+        if (typeof m === "string") {
+          const text = m.trim().slice(0, 140);
+          return text ? { text, done: false } : null;
+        }
+        if (isPlainObject(m) && typeof m.text === "string") {
+          const text = m.text.trim().slice(0, 140);
+          return text ? { text, done: Boolean(m.done) } : null;
+        }
+        return null;
+      })
+      .filter(Boolean);
+  }
+  if (typeof fallbackStep === "string" && fallbackStep.trim()) {
+    return [{ text: fallbackStep.trim().slice(0, 140), done: false }];
+  }
+  return [];
+}
+
+export function normalizeTrackerConfig(raw) {
+  const def = defaultTrackerConfig();
+  if (!isPlainObject(raw)) return def;
+  const hidden = Array.isArray(raw.hidden)
+    ? [
+        ...new Set(
+          raw.hidden.filter((x) => typeof x === "string" && x.trim()),
+        ),
+      ]
+    : [];
+  const order = Array.isArray(raw.order)
+    ? [...new Set(raw.order.filter((x) => typeof x === "string" && x.trim()))]
+    : [];
+  return {
+    waterGoal: clampInt(raw.waterGoal, 1, 24, def.waterGoal),
+    order,
+    hidden,
+  };
+}
+
+export function normalizeTimerPrefs(raw) {
+  const def = defaultTimerPrefs();
+  if (!isPlainObject(raw)) return def;
+  return {
+    focus: clampInt(raw.focus, 1, 180, def.focus),
+    short: clampInt(raw.short, 1, 60, def.short),
+    long: clampInt(raw.long, 1, 90, def.long),
+    breathMinutes: clampInt(raw.breathMinutes, 1, 15, def.breathMinutes),
+  };
+}
+
+export function normalizeAudioPrefs(raw) {
+  const def = defaultAudioPrefs();
+  if (!isPlainObject(raw)) return def;
+  const vol = Number(raw.volume);
+  return {
+    masterMute: Boolean(raw.masterMute),
+    chimeEnabled: raw.chimeEnabled !== false,
+    sfxEnabled: raw.sfxEnabled !== false,
+    ambienceEnabled: false,
+    volume: Number.isFinite(vol) ? Math.max(0, Math.min(1, vol)) : def.volume,
+  };
+}
+
+export function normalizePomoSession(raw) {
+  if (!isPlainObject(raw)) return null;
+  const mode = ["focus", "short", "long"].includes(raw.mode)
+    ? raw.mode
+    : "focus";
+  const durationSec = clampInt(raw.durationSec, 10, 180 * 60, 25 * 60);
+  const startedDay = isDateKey(raw.startedDay) ? raw.startedDay : null;
+  const sessionState = ["running", "paused"].includes(raw.state)
+    ? raw.state
+    : "paused";
+  const pausedRemaining =
+    raw.pausedRemaining == null
+      ? durationSec
+      : clampInt(raw.pausedRemaining, 0, 180 * 60, durationSec);
+  const startAt = Number.isFinite(Number(raw.startAt))
+    ? Number(raw.startAt)
+    : null;
+  const endAt = Number.isFinite(Number(raw.endAt)) ? Number(raw.endAt) : null;
+  if (!startedDay || typeof raw.id !== "string" || !raw.id) return null;
+  return {
+    id: raw.id.slice(0, 80),
+    mode,
+    durationSec,
+    startAt,
+    endAt,
+    pausedRemaining,
+    startedDay,
+    taskId: typeof raw.taskId === "string" ? raw.taskId.slice(0, 80) : "",
+    state: sessionState,
+  };
+}
+
+function normalizeDayRecord(raw) {
+  if (!isPlainObject(raw)) return {};
+  const out = {};
+  if (raw.water != null && Number.isFinite(Number(raw.water))) {
+    out.water = clampInt(raw.water, 0, 99, 0);
+  }
+  if (raw.sleep != null && Number.isFinite(Number(raw.sleep))) {
+    const sl = Math.round(Number(raw.sleep) * 4) / 4;
+    out.sleep = Math.max(0, Math.min(24, sl));
+  }
+  if (raw.breath != null && Number.isFinite(Number(raw.breath))) {
+    out.breath = clampInt(raw.breath, 0, 240, 0);
+  }
+  if (raw.mood != null && Number.isFinite(Number(raw.mood))) {
+    out.mood = clampInt(raw.mood, 0, 4, 2);
+  }
+  if (raw.pomodoros != null && Number.isFinite(Number(raw.pomodoros))) {
+    out.pomodoros = clampInt(raw.pomodoros, 0, 99, 0);
+  }
+  if (raw.catPets != null && Number.isFinite(Number(raw.catPets))) {
+    out.catPets = clampInt(raw.catPets, 0, 999, 0);
+  }
+  if (typeof raw.note === "string") {
+    out.note = raw.note.slice(0, 2000);
+  }
+  const tags = sanitizeTags(raw.tags);
+  if (tags.length) out.tags = tags;
+  if (Number.isFinite(Number(raw.waterGoal))) {
+    out.waterGoal = clampInt(raw.waterGoal, 1, 24, 8);
+  }
+  return out;
+}
+
+function normalizeBookRecord(b, warnings = null) {
+  const title = typeof b?.title === "string" ? b.title.trim().slice(0, 140) : "";
+  const total = Number(b?.total);
+  const page = Number(b?.page ?? 0);
+  const validTotal = Number.isFinite(total) && total >= 1 ? Math.round(total) : 1;
+  const validPage = Number.isFinite(page)
+    ? Math.max(0, Math.min(validTotal, Math.round(page)))
+    : 0;
+  if (warnings && validTotal !== total) {
+    warnings.push(`Adjusted invalid total pages for book "${title || "Untitled"}"`);
+  }
+  const rating = Number(b?.rating);
+  const out = {
+    id:
+      typeof b?.id === "string" && /^[a-z0-9_-]{1,80}$/i.test(b.id)
+        ? b.id
+        : uid(),
+    title: title || "Untitled book",
+    page: validPage,
+    total: validTotal,
+  };
+  if (typeof b?.author === "string" && b.author.trim()) {
+    out.author = b.author.trim().slice(0, 100);
+  } else {
+    out.author = "";
+  }
+  out.rating = Number.isFinite(rating)
+    ? Math.max(0, Math.min(5, Math.round(rating)))
+    : 0;
+  out.note = typeof b?.note === "string" ? b.note.slice(0, 500) : "";
+  if (Number.isInteger(b?.color) && b.color >= 0) out.color = b.color;
+  if (Number.isFinite(Number(b?.updatedAt))) out.updatedAt = Number(b.updatedAt);
+  return out;
+}
+
+function normalizeHabitRecord(h) {
+  const out = {
+    id:
+      typeof h?.id === "string" && /^[a-z0-9_-]{1,80}$/i.test(h.id)
+        ? h.id
+        : uid(),
+    title:
+      (typeof h?.title === "string" && h.title.trim().slice(0, 60)) || "Habit",
+    days: Array.isArray(h?.days)
+      ? [...new Set(h.days.filter(isDateKey))].sort()
+      : [],
+  };
+  if (typeof h?.icon === "string" && h.icon.trim()) {
+    out.icon = h.icon.trim().slice(0, 32);
+  }
+  if (typeof h?.color === "string" && h.color.trim()) {
+    out.color = h.color.trim().slice(0, 32);
+  }
+  if ([0, 1, 2].includes(h?.flower)) {
+    out.flower = h.flower;
+  }
+  if (h?.sample) out.sample = true;
+  if (h?.hidden) out.hidden = true;
+  if (h?.archived) out.archived = true;
+  return out;
+}
+
+function normalizeTaskRecord(t) {
+  const out = {
+    id:
+      typeof t?.id === "string" && /^[a-z0-9_-]{1,80}$/i.test(t.id)
+        ? t.id
+        : uid(),
+    title:
+      (typeof t?.title === "string" && t.title.trim().slice(0, 200)) || "Task",
+    day: isDateKey(t?.day) ? t.day : "",
+    time:
+      typeof t?.time === "string" && /^\d{2}:\d{2}$/.test(t.time)
+        ? t.time
+        : "",
+    minutes: clampInt(t?.minutes, 5, 720, 30),
+    done: Boolean(t?.done),
+  };
+  if (["high", "medium", "low"].includes(t?.priority)) {
+    out.priority = t.priority;
+  }
+  if (t?.sample) out.sample = true;
+  return out;
+}
+
+function normalizeExpenseRecord(x, fallbackDay) {
+  return {
+    id:
+      typeof x?.id === "string" && /^[a-z0-9_-]{1,80}$/i.test(x.id)
+        ? x.id
+        : uid(),
+    title:
+      (typeof x?.title === "string" && x.title.trim().slice(0, 140)) ||
+      "Expense",
+    amount: Number.isFinite(Number(x?.amount))
+      ? Math.max(0, Number(x.amount))
+      : 0,
+    day: isDateKey(x?.day) ? x.day : fallbackDay,
+    currency: ["INR", "USD"].includes(x?.currency) ? x.currency : "INR",
+  };
+}
+
+function normalizeGoalRecord(g, fallbackDay) {
+  const milestones = sanitizeMilestones(g?.milestones, g?.step);
+  const out = {
+    id:
+      typeof g?.id === "string" && /^[a-z0-9_-]{1,80}$/i.test(g.id)
+        ? g.id
+        : uid(),
+    title:
+      (typeof g?.title === "string" && g.title.trim().slice(0, 140)) || "Goal",
+    why: typeof g?.why === "string" ? g.why.trim().slice(0, 200) : "",
+    category:
+      typeof g?.category === "string" && g.category.trim()
+        ? g.category.trim().slice(0, 40)
+        : "Growth",
+    year:
+      typeof g?.year === "string" && /^\d{4}$/.test(g.year.trim())
+        ? g.year.trim()
+        : String(date(fallbackDay).getFullYear()),
+    step: milestones[0]?.text || "",
+    milestones,
+    photo:
+      typeof g?.photo === "string" &&
+      /^data:image\/(png|jpeg|webp);base64,/.test(g.photo)
+        ? g.photo
+        : "",
+  };
+  if (typeof g?.photoId === "string" && g.photoId.trim()) {
+    out.photoId = g.photoId.trim().slice(0, 80);
+  }
+  return out;
+}
+
+/**
+ * Validates and migrates an imported JSON backup without discarding valid fields
+ * or failing on optional legacy fields such as habit.flower.
+ */
+export function validateAndMigrateBackup(raw, fallbackDay = key(new Date())) {
+  if (!isPlainObject(raw)) {
+    return {
+      ok: false,
+      error: "Backup file is not a valid Daybloom JSON object.",
+    };
+  }
+  if (raw.schemaVersion != null) {
+    const v = Number(raw.schemaVersion);
+    if (!Number.isFinite(v) || v < 1) {
+      return { ok: false, error: "Backup schema version is invalid." };
+    }
+    if (v > SCHEMA_VERSION) {
+      return {
+        ok: false,
+        error: `This backup uses Daybloom schema v${v}, which is newer than this app (v${SCHEMA_VERSION}).`,
+      };
+    }
+  }
+  if (typeof raw.profile !== "string" || !raw.profile.trim()) {
+    return { ok: false, error: "Backup is missing a valid profile name." };
+  }
+  if (!["cream", "sage", "plum"].includes(raw.theme)) {
+    return {
+      ok: false,
+      error: "Backup specifies an unsupported theme palette.",
+    };
+  }
+  const budget = Number(raw.budget ?? 0);
+  if (!Number.isFinite(budget) || budget < 0) {
+    return { ok: false, error: "Backup has an invalid budget value." };
+  }
+  if (!isPlainObject(raw.days)) {
+    return { ok: false, error: "Backup is missing a valid days map." };
+  }
+  for (const [k, d] of Object.entries(raw.days)) {
+    if (!isDateKey(k) || !isPlainObject(d)) {
+      return {
+        ok: false,
+        error: `Backup contains an invalid daily entry for "${k}".`,
+      };
+    }
+    if (d.note != null && typeof d.note !== "string") {
+      return { ok: false, error: `Invalid journal note format on ${k}.` };
+    }
+    for (const metric of ["water", "sleep", "breath", "mood", "pomodoros"]) {
+      if (d[metric] != null && !Number.isFinite(Number(d[metric]))) {
+        return {
+          ok: false,
+          error: `Invalid ${metric} value on ${k}.`,
+        };
+      }
+    }
+  }
+  if (!isPlainObject(raw.reset)) {
+    return { ok: false, error: "Backup is missing a valid weekly reset map." };
+  }
+  for (const [k, rec] of Object.entries(raw.reset)) {
+    if (
+      !isDateKey(k) ||
+      !isPlainObject(rec) ||
+      !Object.values(rec).every((v) => typeof v === "string")
+    ) {
+      return {
+        ok: false,
+        error: `Backup contains an invalid weekly reflection entry for "${k}".`,
+      };
+    }
+  }
+  for (const col of ["tasks", "books", "goals", "expenses", "habits"]) {
+    if (!Array.isArray(raw[col])) {
+      return { ok: false, error: `Backup is missing valid "${col}" list.` };
+    }
+    for (const item of raw[col]) {
+      if (
+        !isPlainObject(item) ||
+        typeof item.id !== "string" ||
+        !/^[a-z0-9_-]{1,80}$/i.test(item.id) ||
+        typeof item.title !== "string"
+      ) {
+        return {
+          ok: false,
+          error: `Backup contains a malformed record in "${col}".`,
+        };
+      }
+    }
+  }
+  for (const t of raw.tasks) {
+    if ((t.day && !isDateKey(t.day)) || typeof t.time !== "string" || !/^($|\d{2}:\d{2})$/.test(t.time) || !Number.isFinite(Number(t.minutes ?? 30))) {
+      return {
+        ok: false,
+        error: `Backup contains an invalid task schedule for "${t.title || t.id}".`,
+      };
+    }
+  }
+  for (const h of raw.habits) {
+    if (
+      h.flower != null &&
+      ![0, 1, 2].includes(h.flower)
+    ) {
+      return {
+        ok: false,
+        error: `Invalid flower index on habit "${h.title || h.id}".`,
+      };
+    }
+    if (!Array.isArray(h.days) || !h.days.every(isDateKey)) {
+      return {
+        ok: false,
+        error: `Invalid check-in dates on habit "${h.title || h.id}".`,
+      };
+    }
+  }
+  for (const b of raw.books) {
+    const total = Number(b.total);
+    const page = Number(b.page ?? 0);
+    if (!Number.isFinite(total) || total < 1 || !Number.isFinite(page) || page < 0) {
+      return {
+        ok: false,
+        error: `Invalid page range on book "${b.title || b.id}".`,
+      };
+    }
+    if (page > total) {
+      return {
+        ok: false,
+        error: `Current page exceeds total pages on book "${b.title || b.id}".`,
+      };
+    }
+  }
+  for (const x of raw.expenses) {
+    if (
+      !Number.isFinite(Number(x.amount)) ||
+      !isDateKey(x.day) ||
+      !["INR", "USD"].includes(x.currency)
+    ) {
+      return {
+        ok: false,
+        error: `Invalid expense entry "${x.title || x.id}".`,
+      };
+    }
+  }
+  for (const g of raw.goals) {
+    if (
+      g.photo &&
+      (typeof g.photo !== "string" ||
+        !/^data:image\/(png|jpeg|webp);base64,/.test(g.photo))
+    ) {
+      return {
+        ok: false,
+        error: `Unsupported image format on goal "${g.title || g.id}".`,
+      };
+    }
+  }
+  const hydrated = hydrateState(raw, fallbackDay);
+  return {
+    ok: true,
+    state: hydrated.state,
+    warnings: hydrated.warnings,
+  };
+}
+
+/**
+ * Normalizes persisted IndexedDB data on startup so partial/legacy schemas
+ * upgrade cleanly to schema v2 without dropping existing user content.
+ */
+export function hydrateState(raw, fallbackDay = key(new Date())) {
+  if (!isPlainObject(raw)) {
+    return { state: seed(fallbackDay), warnings: [], migratedFrom: 0 };
+  }
+  const warnings = [];
+  const prevVersion = Number.isFinite(Number(raw.schemaVersion))
+    ? Number(raw.schemaVersion)
+    : 1;
+  const days = {};
+  if (isPlainObject(raw.days)) {
+    for (const [k, d] of Object.entries(raw.days)) {
+      if (isDateKey(k)) {
+        days[k] = normalizeDayRecord(d);
+      } else {
+        warnings.push(`Skipped invalid day key "${k}"`);
+      }
+    }
+  }
+  const reset = {};
+  if (isPlainObject(raw.reset)) {
+    for (const [k, v] of Object.entries(raw.reset)) {
+      if (isDateKey(k) && isPlainObject(v)) {
+        const clean = {};
+        for (const [pk, pv] of Object.entries(v)) {
+          if (typeof pv === "string") clean[pk] = pv.slice(0, 3000);
+        }
+        reset[k] = clean;
+      }
+    }
+  }
+  const defForecast = defaultForecast();
+  const fcMin = clampInt(raw.forecast?.minutes, 5, 360, defForecast.minutes);
+  const fcPgs = clampInt(raw.forecast?.pages, 1, 200, defForecast.pages);
+  const completedPomodoros = Array.isArray(raw.completedPomodoros)
+    ? raw.completedPomodoros
+        .filter(
+          (p) =>
+            isPlainObject(p) &&
+            typeof p.id === "string" &&
+            p.id &&
+            isDateKey(p.startedDay),
+        )
+        .map((p) => ({
+          id: p.id.slice(0, 80),
+          mode: ["focus", "short", "long"].includes(p.mode)
+            ? p.mode
+            : "focus",
+          minutes: clampInt(p.minutes, 1, 180, 25),
+          startedDay: p.startedDay,
+          completedAt: Number.isFinite(Number(p.completedAt))
+            ? Number(p.completedAt)
+            : Date.now(),
+          ...(typeof p.taskId === "string" && p.taskId
+            ? { taskId: p.taskId.slice(0, 80) }
+            : {}),
+        }))
+    : [];
+
+  const next = {
+    schemaVersion: SCHEMA_VERSION,
+    profile:
+      typeof raw.profile === "string" && raw.profile.trim()
+        ? raw.profile.trim().slice(0, 48)
+        : "Sai",
+    theme: ["cream", "sage", "plum"].includes(raw.theme) ? raw.theme : "cream",
+    daylight: raw.daylight === true,
+    scene: raw.scene === "meadow" ? "meadow" : "pond",
+    weekMode: ["compact", "grid", "agenda"].includes(raw.weekMode)
+      ? raw.weekMode
+      : "compact",
+    snap15: raw.snap15 !== false,
+    visionMode: ["goals", "collage", "board"].includes(raw.visionMode)
+      ? raw.visionMode
+      : "goals",
+    breathQuote:
+      typeof raw.breathQuote === "string"
+        ? raw.breathQuote.slice(0, 240)
+        : "",
+    forecast: { minutes: fcMin, pages: fcPgs },
+    budget:
+      Number.isFinite(Number(raw.budget)) && Number(raw.budget) >= 0
+        ? Number(raw.budget)
+        : 0,
+    trackerConfig: normalizeTrackerConfig(raw.trackerConfig),
+    timerPrefs: normalizeTimerPrefs(raw.timerPrefs),
+    audioPrefs: normalizeAudioPrefs(raw.audioPrefs),
+    pomoSession: normalizePomoSession(raw.pomoSession),
+    completedPomodoros,
+    days,
+    reset,
+    tasks: Array.isArray(raw.tasks) ? raw.tasks.map(normalizeTaskRecord) : [],
+    habits: Array.isArray(raw.habits)
+      ? raw.habits.map(normalizeHabitRecord)
+      : [],
+    books: Array.isArray(raw.books)
+      ? raw.books.map((b) => normalizeBookRecord(b, warnings))
+      : [],
+    expenses: Array.isArray(raw.expenses)
+      ? raw.expenses.map((x) => normalizeExpenseRecord(x, fallbackDay))
+      : [],
+    goals: Array.isArray(raw.goals)
+      ? raw.goals.map((g) => normalizeGoalRecord(g, fallbackDay))
+      : [],
+  };
+  return { state: next, warnings, migratedFrom: prevVersion };
+}
+
 export function seed(day) {
   return {
+    schemaVersion: SCHEMA_VERSION,
     profile: "Sai",
     theme: "cream",
+    daylight: false,
+    scene: "pond",
+    weekMode: "compact",
+    snap15: true,
+    visionMode: "goals",
+    breathQuote: "",
+    forecast: defaultForecast(),
+    budget: 0,
+    trackerConfig: defaultTrackerConfig(),
+    timerPrefs: defaultTimerPrefs(),
+    audioPrefs: defaultAudioPrefs(),
+    pomoSession: null,
+    completedPomodoros: [],
     days: {},
     reset: {},
-    budget: 0,
     expenses: [],
     books: [],
     goals: [],
