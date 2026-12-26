@@ -8238,6 +8238,13 @@ button:active {
   margin: 0;
   font-size: 0.86rem;
 }
+.settingsSec a.privacyLink {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  padding: 6px 10px;
+  text-decoration: none;
+}
 .audioSettingBox {
   margin: 0;
   padding: 14px 0 4px;

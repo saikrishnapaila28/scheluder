@@ -1,7 +1,8 @@
-const CACHE = "daybloom-v27";
+const CACHE = "daybloom-v28";
 const shell = [
   "./",
   "./index.html",
+  "./privacy.html",
   "./style.css",
   "./glass.css",
   "./scene.js",

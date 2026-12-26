@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1a142b" />
+    <title>Privacy Policy · Daybloom</title>
+    <link rel="icon" href="./assets/bloom.svg" />
+    <style>
+      @font-face {
+        font-family: "Instrument Serif";
+        src: url("./assets/serif.woff2") format("woff2");
+        font-weight: 400;
+        font-style: normal;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: "DM Sans";
+        src: url("./assets/dm-sans.woff2") format("woff2");
+        font-weight: 100 900;
+        font-style: normal;
+        font-display: swap;
+      }
+      :root {
+        color-scheme: dark light;
+        --bg: #141022;
+        --bg-glow: radial-gradient(circle at 18% 12%, rgba(188, 152, 240, 0.22), transparent 46%),
+          radial-gradient(circle at 84% 8%, rgba(242, 185, 130, 0.16), transparent 42%);
+        --card: rgba(30, 24, 50, 0.78);
+        --line: rgba(255, 255, 255, 0.12);
+        --ink: #f3effa;
+        --muted: #b9b1cc;
+        --accent: #d8beff;
+        --pill: rgba(216, 190, 255, 0.14);
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f5f2fa;
+          --bg-glow: radial-gradient(circle at 18% 12%, rgba(164, 128, 224, 0.18), transparent 46%),
+            radial-gradient(circle at 84% 8%, rgba(235, 178, 118, 0.18), transparent 44%);
+          --card: rgba(255, 255, 255, 0.84);
+          --line: rgba(42, 31, 68, 0.12);
+          --ink: #221b36;
+          --muted: #5a5270;
+          --accent: #5e3ea1;
+          --pill: rgba(94, 62, 161, 0.1);
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        font-family: "DM Sans", system-ui, -apple-system, sans-serif;
+        color: var(--ink);
+        background: var(--bg-glow), var(--bg);
+        line-height: 1.62;
+        padding: max(24px, env(safe-area-inset-top)) 18px max(40px, env(safe-area-inset-bottom));
+      }
+      main {
+        max-width: 720px;
+        margin: 0 auto;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 24px;
+        padding: clamp(22px, 4vw, 38px);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+      }
+      .top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 18px;
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 0.92rem;
+        color: var(--muted);
+      }
+      .brand img {
+        width: 24px;
+        height: 24px;
+      }
+      .back {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 14px;
+        border-radius: 999px;
+        background: var(--pill);
+        color: var(--accent);
+        text-decoration: none;
+        font-size: 0.9rem;
+        font-weight: 550;
+        border: 1px solid var(--line);
+      }
+      .back:hover {
+        filter: brightness(1.08);
+      }
+      h1 {
+        font-family: "Instrument Serif", Georgia, serif;
+        font-weight: 400;
+        font-size: clamp(2.1rem, 5vw, 2.85rem);
+        line-height: 1.08;
+        margin: 0 0 8px;
+        letter-spacing: -0.01em;
+      }
+      .lead {
+        margin: 0 0 24px;
+        color: var(--muted);
+        font-size: 0.98rem;
+      }
+      section {
+        padding-top: 18px;
+        margin-top: 18px;
+        border-top: 1px solid var(--line);
+      }
+      h2 {
+        margin: 0 0 8px;
+        font-size: 1.04rem;
+        font-weight: 600;
+      }
+      p,
+      li {
+        margin: 0 0 10px;
+        font-size: 0.95rem;
+      }
+      ul {
+        margin: 6px 0 0;
+        padding-left: 20px;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.86em;
+        padding: 2px 6px;
+        border-radius: 6px;
+        background: var(--pill);
+      }
+      footer {
+        margin-top: 26px;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        color: var(--muted);
+        font-size: 0.86rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="top">
+        <span class="brand">
+          <img src="./assets/bloom.svg" alt="" width="24" height="24" />
+          Daybloom Personal Planner
+        </span>
+        <a class="back" href="./">&larr; Back to Daybloom</a>
+      </div>
+
+      <h1>Privacy Policy</h1>
+      <p class="lead">
+        Daybloom is a local-first personal planner. Your notes, habits, tasks, and memories stay on your device and—only if you turn on sync—inside your own Google Drive.
+      </p>
+
+      <section>
+        <h2>1. Local-first storage on your device</h2>
+        <p>
+          Daybloom works completely offline without requiring an account. All planner data (tasks, weekly schedule, habits, streaks, water, sleep, mood, focus sessions, journal notes, bookshelf, budget, vision board images, and settings) is saved locally inside your browser&rsquo;s IndexedDB storage.
+        </p>
+      </section>
+
+      <section>
+        <h2>2. Optional Google Drive sync (your own hidden app folder)</h2>
+        <p>
+          If you choose to sign in with Google for cross-device sync, Daybloom requests only the minimum Google Drive permission (<code>drive.appdata</code>) along with basic account sign-in details (name, email, and avatar) to show which account is connected.
+        </p>
+        <ul>
+          <li>Your encrypted/compressed planner backups, sync operations, and vision images are stored exclusively in your own private, hidden Google Drive <code>appDataFolder</code>.</li>
+          <li>Daybloom cannot view, list, read, or modify any other files or folders in your Google Drive.</li>
+          <li>Your planner continues working offline even if your internet drops, authorization expires, or Drive storage is full.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>3. No developer database and no data sharing</h2>
+        <p>
+          Daybloom does not store your planner entries, journals, habits, or photos in any developer-owned database. We do not sell, rent, analyze, or share your personal data with third parties, and Daybloom contains no advertising or cross-site tracking scripts.
+        </p>
+      </section>
+
+      <section>
+        <h2>4. Secure sign-in &amp; token renewal</h2>
+        <p>
+          To keep you signed in smoothly on desktop, Android, iPhone, and iPad without exposing OAuth secrets in the browser, Daybloom uses a stateless Cloudflare Pages Function that exchanges your Google OAuth code and stores an encrypted, <code>HttpOnly</code> session cookie directly in your browser. Tokens are not persisted on a server database.
+        </p>
+      </section>
+
+      <section>
+        <h2>5. Export, control &amp; deletion</h2>
+        <ul>
+          <li><strong>Export or restore anytime:</strong> Use <em>Settings &rarr; Data &amp; Privacy</em> to download or restore a complete local JSON backup.</li>
+          <li><strong>Disconnect or delete cloud sync data:</strong> Sign out inside Daybloom Settings, and optionally remove Daybloom&rsquo;s hidden app data from Google Drive (<em>Google Drive Settings &rarr; Manage Apps &rarr; Daybloom</em>) or revoke access in your Google Account permissions.</li>
+          <li><strong>Clear local data:</strong> Clear site storage for Daybloom in your browser settings at any time.</li>
+        </ul>
+      </section>
+
+      <footer>
+        <span>Daybloom v1.0 · Works offline</span>
+        <a class="back" href="./">&larr; Return to planner</a>
+      </footer>
+    </main>
+  </body>
+</html>

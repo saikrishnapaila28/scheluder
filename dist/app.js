@@ -4821,6 +4821,7 @@ async function settings() {
         <div class="inline">
           ${btn("export", "Export backup", "Export backup", "soft")}
           ${btn("import", "Restore backup", "Restore", "soft")}
+          <a class="textbutton privacyLink" href="./privacy.html" target="_blank" rel="noopener">Privacy policy</a>
           ${hasPre ? btn("revertBackup", "Revert last restore", "Revert restore", "textbutton") : ""}
           ${hasSamples ? btn("clear", "Remove sample entries", "Remove examples", "textbutton") : ""}
           ${isDevConfigMode() ? btn("devSyncConfig", "Configure sync server", "Developer server", "textbutton") : ""}
