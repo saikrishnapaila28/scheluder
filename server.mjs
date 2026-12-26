@@ -68,7 +68,8 @@ const server = createServer(async (req,res)=>{
     }
 
     if(!['HEAD','GET'].includes(req.method))return res.writeHead(403).end()
-    const file = resolve(root, pathname==='/'?'index.html':'.'+pathname)
+    const mapped = pathname==='/' ? 'index.html' : pathname==='/privacy' ? 'privacy.html' : '.'+pathname
+    const file = resolve(root, mapped)
     const type = mime[extname(file)]
     if (!file.startsWith(resolve(root)+sep)||!type)throw Error()
     const bytes = await readFile(file)

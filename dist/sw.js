@@ -1,8 +1,8 @@
-const CACHE = "daybloom-v28";
+const CACHE = "daybloom-v29";
 const shell = [
   "./",
   "./index.html",
-  "./privacy.html",
+  "./privacy",
   "./style.css",
   "./glass.css",
   "./scene.js",
@@ -27,13 +27,35 @@ const shell = [
   "./manifest.webmanifest",
 ];
 
+async function cleanResponse(res) {
+  if (!res.redirected) return res;
+  const body = await res.blob();
+  return new Response(body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+}
+
 self.addEventListener("install", (e) => {
   e.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(shell)).then(() => {
-      // Only activate immediately on first install (no active controller yet);
-      // updates wait safely so active forms, outbox & timers are never interrupted.
-      if (!self.registration.active) return self.skipWaiting();
-    }),
+    caches
+      .open(CACHE)
+      .then((c) =>
+        Promise.all(
+          shell.map(async (p) => {
+            const req = new Request(p, { cache: "reload" });
+            const res = await fetch(req);
+            if (!res.ok) throw new Error(`Precache failed: ${p} (${res.status})`);
+            await c.put(p, await cleanResponse(res));
+          }),
+        ),
+      )
+      .then(() => {
+        // Only activate immediately on first install (no active controller yet);
+        // updates wait safely so active forms, outbox & timers are never interrupted.
+        if (!self.registration.active) return self.skipWaiting();
+      }),
   );
 });
 
@@ -72,6 +94,7 @@ function isStaticShellRequest(req) {
   ) {
     return false;
   }
+  if (u.pathname === "/privacy.html") return true;
   return shell.some((p) => {
     const abs = new URL(p, self.registration.scope);
     return abs.origin === u.origin && abs.pathname === u.pathname;
@@ -89,6 +112,14 @@ self.addEventListener("fetch", (e) => {
         }
         return r;
       })
-      .catch(() => caches.match(e.request, { ignoreSearch: true })),
+      .catch(async () => {
+        const hit = await caches.match(e.request, { ignoreSearch: true });
+        if (hit) return hit;
+        const u = new URL(e.request.url);
+        if (u.pathname === "/privacy.html") {
+          return caches.match("./privacy", { ignoreSearch: true });
+        }
+        return undefined;
+      }),
   );
 });
